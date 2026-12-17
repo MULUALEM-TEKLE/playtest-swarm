@@ -1,0 +1,11 @@
+{
+  "name": "playtest-swarm",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "play": "node play.mjs"
+  },
+  "dependencies": {
+    "playwright": "^1.66.0"
+  }
+}
