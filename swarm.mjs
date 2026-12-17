@@ -29,6 +29,19 @@ const MAX_VERIFY_STEPS = 15;
 const VERIFY_TIME_MS = 3 * 60 * 1000;
 const VERIFY_CONCURRENCY = 5;
 
+// Oracles (Day 5): general probes that make sense for any web game.
+const DEAD_WAIT_MS = 1500; // how long a click gets to change the screen
+const PIXEL_CHANGE_MIN_FRAC = 0.0006; // < 0.06% of 160x100 cells changed = no visible change
+const FIT_SHAPES = [
+  { width: 390, height: 844 },
+  { width: 768, height: 1024 },
+  { width: 1280, height: 800 },
+  { width: 1920, height: 1080 },
+  { width: 2560, height: 1080 },
+  { width: 3440, height: 1080 },
+];
+const RESTART_RE = /retry|next|again|restart|replay|new game|next level|continue/i;
+
 const DEFAULT_GOAL = 'play this game like a new player and try to reach its first win or level end';
 
 const CHARACTERS = [
@@ -351,6 +364,7 @@ const retryStats = {
   stepCalls: 0,
   verifyCalls: 0,
   joinCalls: 0,
+  oracleCalls: 0,
   parseRetries: 0,
   parseFailures: 0,
   networkRetries: 0,
@@ -394,23 +408,34 @@ Style: ${char.style}
 Goal: ${goal}. ${char.goalSuffix}
 ${char.extra}
 
+Before each action, write ONE short expectation of what your action will do in "expect" (for example "the run starts", "the sled turns left", "nothing should move").
+From step 2 on you are also shown the PREVIOUS screenshot (before your last action) and the CURRENT screenshot (after it), together with your previous action and your previous expectation. Compare them and add "check":
+- "met": the expectation happened (even if it took a moment).
+- "not_met": the expectation did not happen.
+- "surprise": something visible changed that you did not expect.
+Add "check_note": one short sentence saying why (optional when "met").
+If your last action caused TWO different effects (for example a menu or button was activated AND the game world also moved or changed at the same time), add "double_effect": {"what":"short description","where":"screen area"}. A single game action with a chain of gameplay results (one drag steers the sled, the sled hits rocks, boxes fall) is ONE effect, not two.
+
 Look at the screenshot and choose ONE next action. Reply with ONLY one JSON object, no prose, no markdown:
-- {"action":"click","x":640,"y":576}
-- {"action":"drag","x1":300,"y1":500,"x2":900,"y2":500,"duration":500}
-- {"action":"key","key":"Space"}
-- {"action":"wait","ms":1000}
-- {"action":"done","note":"why the goal is complete"}
+- {"check":"met","check_note":"the run started","expect":"the run starts","action":"click","x":640,"y":576}
+- {"expect":"the sled turns left","action":"drag","x1":300,"y1":500,"x2":900,"y2":500,"duration":500}
+- {"expect":"the menu opens","action":"key","key":"Space"}
+- {"expect":"nothing should move","action":"wait","ms":1000}
+- {"expect":"the level is complete","action":"done","note":"why the goal is complete"}
 Coordinates are in screenshot pixels from the top-left.
 If this step shows a problem, add "problem": {"kind":"stuck|broken|confusing|slow","what":"short description","where":"screen area or element"}. Report a problem when something broke or froze, when the game ignored an input that should have worked, when you had to repeat yourself with no progress, or when you could not tell what to do. Omit "problem" when the step went fine.
 Input facts: an action that changes nothing is not always a problem. In a grid or puzzle game, pressing an arrow key when pieces are already against that edge, or tapping something that cannot move, is a normal no-op ("nothing could move"), not "the game did not react". Only report input as ignored when there was a legal move or an obvious control and nothing happened. If nothing could move, choose a different action and do not report a problem.
 Use done only when the goal is actually complete. Reply with the JSON object immediately and keep reasoning brief.`;
 }
 
-function userText(history) {
-  return (
-    (history.length ? `Previous actions:\n${history.slice(-5).join('\n')}\n\n` : '') +
-    'What is the one next action? Reply with only the JSON object.'
-  );
+function userText(history, prev) {
+  let s = history.length ? `Previous actions:\n${history.slice(-5).join('\n')}\n\n` : '';
+  if (prev && prev.expect) {
+    s += `Your last action: ${JSON.stringify(prev.action)} — your expectation was: ${JSON.stringify(prev.expect)}.\n`;
+    s += 'The PREVIOUS screenshot is before that action; the CURRENT screenshot is after it. Compare them and give "check" (met / not_met / surprise) for that expectation.\n';
+  }
+  s += 'Write your next short "expect" and choose the one next action. Reply with only the JSON object.';
+  return s;
 }
 
 function normalizeProblem(p) {
@@ -767,6 +792,187 @@ async function shotWithRetry(capturer, opts, { tries = 2, waitMs = 800, onFail }
   throw lastErr;
 }
 
+// ---------- oracle helpers (general probes, any web game) ----------
+
+// Compare two PNG buffers inside the page (canvas 2d), downsampled to 96x60 cells.
+async function pixelDiff(page, bufA, bufB) {
+  if (!bufA || !bufB) return { changedFrac: 1, meanDiff: 255 };
+  const a = `data:image/png;base64,${bufA.toString('base64')}`;
+  const b = `data:image/png;base64,${bufB.toString('base64')}`;
+  try {
+    return await page.evaluate(async ([ua, ub]) => {
+      const load = async (u) => {
+        const img = new Image();
+        img.src = u;
+        await img.decode();
+        const W = 160, H = 100;
+        const c = document.createElement('canvas');
+        c.width = W; c.height = H;
+        const ctx = c.getContext('2d', { willReadFrequently: true });
+        ctx.drawImage(img, 0, 0, W, H);
+        return ctx.getImageData(0, 0, W, H).data;
+      };
+      const da = await load(ua);
+      const db = await load(ub);
+      let changed = 0, sum = 0;
+      const total = da.length / 4;
+      for (let i = 0; i < da.length; i += 4) {
+        const d = Math.max(
+          Math.abs(da[i] - db[i]),
+          Math.abs(da[i + 1] - db[i + 1]),
+          Math.abs(da[i + 2] - db[i + 2]),
+        );
+        if (d > 24) changed++;
+        sum += d;
+      }
+      return { changedFrac: changed / total, meanDiff: sum / total };
+    }, [a, b]);
+  } catch (e) {
+    return { changedFrac: 1, meanDiff: 255, error: String(e).slice(0, 120) };
+  }
+}
+
+// What sits under a click point: does it look like a control (button, link, pointer, or the game canvas)?
+async function targetAt(page, x, y) {
+  try {
+    return await page.evaluate(([px, py]) => {
+      const el = document.elementFromPoint(px, py);
+      if (!el) return { tag: 'none', text: '', isControl: false, isCanvas: false };
+      const tag = el.tagName.toLowerCase();
+      const role = el.getAttribute('role') || '';
+      let cs = {};
+      try { cs = getComputedStyle(el); } catch { /* ignore */ }
+      const text = (
+        el.getAttribute('aria-label') || el.getAttribute('title') || el.innerText || el.textContent || ''
+      ).replace(/\s+/g, ' ').trim().slice(0, 80);
+      const isCanvas = tag === 'canvas';
+      const isControl =
+        ['button', 'a', 'input', 'select', 'textarea', 'summary', 'label'].includes(tag) ||
+        /button|link|tab|menuitem|checkbox|switch/i.test(role) ||
+        el.hasAttribute('onclick') ||
+        cs.cursor === 'pointer';
+      return { tag, role, text, id: el.id || '', cls: String(el.className || '').slice(0, 60), isControl, isCanvas };
+    }, [x, y]);
+  } catch {
+    return { tag: 'none', text: '', isControl: false, isCanvas: false };
+  }
+}
+
+// Edge and fit scan: DOM elements with text or controls that are cut off or outside the viewport.
+async function domFitScan(page) {
+  try {
+    return await page.evaluate(() => {
+      const vw = window.innerWidth, vh = window.innerHeight;
+      const items = [];
+      const seen = new Set();
+      const all = document.querySelectorAll('body *');
+      for (const el of all) {
+        let cs;
+        try { cs = getComputedStyle(el); } catch { continue; }
+        if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity || '1') < 0.05) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width < 2 || r.height < 2) continue;
+        const tag = el.tagName.toLowerCase();
+        const role = el.getAttribute('role') || '';
+        const ownText = [...el.childNodes]
+          .filter((n) => n.nodeType === 3)
+          .map((n) => n.textContent.trim())
+          .join(' ')
+          .trim();
+        const isControl =
+          ['button', 'a', 'input', 'select', 'textarea', 'summary', 'label'].includes(tag) ||
+          /button|link|tab|menuitem|checkbox|switch/i.test(role);
+        const text = (ownText || el.getAttribute('aria-label') || el.getAttribute('title') || el.textContent || '')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 80);
+        if (!text && !isControl) continue;
+        let clip = { left: 0, top: 0, right: vw, bottom: vh };
+        let a = el.parentElement;
+        while (a) {
+          let acs;
+          try { acs = getComputedStyle(a); } catch { break; }
+          const ov = acs.overflow + ' ' + acs.overflowX + ' ' + acs.overflowY;
+          if (/(hidden|auto|scroll|clip)/.test(ov)) {
+            const ar = a.getBoundingClientRect();
+            clip.left = Math.max(clip.left, ar.left);
+            clip.top = Math.max(clip.top, ar.top);
+            clip.right = Math.min(clip.right, ar.right);
+            clip.bottom = Math.min(clip.bottom, ar.bottom);
+          }
+          a = a.parentElement;
+        }
+        const outsideViewport = r.left < -1 || r.top < -1 || r.right > vw + 1 || r.bottom > vh + 1;
+        const clipped = r.left < clip.left - 1 || r.top < clip.top - 1 || r.right > clip.right + 1 || r.bottom > clip.bottom + 1;
+        if (!outsideViewport && !clipped) continue;
+        const intersects = r.right > -8 && r.left < vw + 8 && r.bottom > -8 && r.top < vh + 8;
+        if (!intersects) continue;
+        const visW = Math.max(0, Math.min(r.right, clip.right) - Math.max(r.left, clip.left));
+        const visH = Math.max(0, Math.min(r.bottom, clip.bottom) - Math.max(r.top, clip.top));
+        if (visW <= 0 || visH <= 0) continue;
+        const key = `${tag}|${text}|${Math.round(r.left)},${Math.round(r.top)}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        items.push({
+          tag,
+          role,
+          text,
+          isControl,
+          rect: { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) },
+          clip: { x: Math.round(clip.left), y: Math.round(clip.top), w: Math.round(clip.right - clip.left), h: Math.round(clip.bottom - clip.top) },
+          outsideViewport,
+          clipped,
+        });
+        if (items.length >= 20) break;
+      }
+      return { vw, vh, items };
+    });
+  } catch (e) {
+    return { vw: 0, vh: 0, items: [], error: String(e).slice(0, 120) };
+  }
+}
+
+function normWords(s) {
+  return String(s || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length > 2);
+}
+
+function textJaccard(a, b) {
+  const A = new Set(normWords(a));
+  const B = new Set(normWords(b));
+  if (!A.size || !B.size) return 0;
+  let inter = 0;
+  for (const w of A) if (B.has(w)) inter++;
+  return inter / (A.size + B.size - inter);
+}
+
+// Replay recorded actions on a fresh page (used by oracle checker probes).
+// Entries may be plain actions or { action, gapMs } recorded from the player's timing.
+async function replayActions(page, actions, char, cdp, { perActionMs = 500, maxTotalMs = 45_000 } = {}) {
+  const list = (actions || []).slice(0, 32).map((entry) => {
+    if (entry && entry.action && typeof entry.action === 'object') {
+      return { a: entry.action, gap: typeof entry.gapMs === 'number' ? entry.gapMs : perActionMs };
+    }
+    return { a: entry, gap: perActionMs };
+  });
+  const totalGap = list.reduce((s, x) => s + Math.min(6000, Math.max(150, x.gap || 0)), 0);
+  const scale = totalGap > maxTotalMs ? maxTotalMs / totalGap : 1;
+  for (let i = 0; i < list.length; i++) {
+    const { a, gap } = list[i];
+    try {
+      await executeAction(page, a, char, cdp, 1);
+    } catch {
+      // keep going; the probe decides from what the screen shows
+    }
+    const base = Math.min(6000, Math.max(150, gap || 0)) * scale;
+    const wait = Math.round(i === list.length - 1 ? Math.max(1300, base) : base);
+    await page.waitForTimeout(wait);
+  }
+}
+
 // ---------- one player ----------
 
 async function runPlayer(browser, apiKey, char) {
@@ -803,6 +1009,19 @@ async function runPlayer(browser, apiKey, char) {
     lastScreenshot: null,
     lastThought: '',
     focus: null,
+    oracleStats: {
+      expectations: 0,
+      met: 0,
+      not_met: 0,
+      surprise: 0,
+      dead_inputs: 0,
+      repeat_press_controls: 0,
+      presses_needing_2plus: 0,
+      double_effects: 0,
+      same_twice_checks: 0,
+      same_twice_notes: 0,
+      console_errors: 0,
+    },
   };
 
   let context = null;
@@ -813,6 +1032,48 @@ async function runPlayer(browser, apiKey, char) {
   let liveTimer = null;
   let lastShotPath = null;
   const playerStart = Date.now();
+  const history = [];
+  const actionLog = [];
+  let currentStep = 0;
+  const consoleSeen = new Map();
+  const oracleStats = result.oracleStats;
+  const pushOracleNote = (note) => {
+    noteList.push(note);
+    result.problems.push(note);
+    live?.pushProblem(char.id, note.what.slice(0, 90));
+    const line = `player=${char.id} step=${note.step} oracle_note=${JSON.stringify({ source: note.source, what: note.what, where: note.where })}`;
+    plog(line);
+    logLine(line);
+  };
+  const cloneActions = (log) => log.map((e) => ({ action: e.action, gapMs: e.gapMs }));
+  const noteConsole = (kindTag, what, where) => {
+    const sig = `${kindTag}|${what}`.slice(0, 260);
+    if (consoleSeen.has(sig)) return;
+    consoleSeen.set(sig, currentStep || 1);
+    oracleStats.console_errors++;
+    pushOracleNote({
+      id: `${char.id}-c${consoleSeen.size}`,
+      player: char.id,
+      character: char.label,
+      step: currentStep || 1,
+      kind: 'broken',
+      what: `${kindTag}: ${String(what).slice(0, 260)}`,
+      where: where || kindTag,
+      at: Date.now(),
+      screenshot: lastShotPath ? rel(lastShotPath) : null,
+      clip: null,
+      actions_before: [...history.slice(-5)],
+      source: 'oracle:console',
+      replay_actions: cloneActions(actionLog),
+      oracle: {
+        type: 'console',
+        errorKind: kindTag,
+        message: String(what).slice(0, 300),
+        where: where || kindTag,
+        viewport: { width: viewport.width, height: viewport.height },
+      },
+    });
+  };
 
   try {
     context = await browser.newContext({
@@ -825,8 +1086,28 @@ async function runPlayer(browser, apiKey, char) {
     });
     page = await context.newPage();
     video = page.video();
-    page.on('console', (m) => blog(`[console.${m.type()}] ${m.text().slice(0, 500)}`));
-    page.on('pageerror', (e) => blog(`[pageerror] ${String(e).slice(0, 500)}`));
+    page.on('console', (m) => {
+      blog(`[console.${m.type()}] ${m.text().slice(0, 500)}`);
+      if (m.type() === 'error') noteConsole('console.error', m.text().slice(0, 300));
+    });
+    page.on('pageerror', (e) => {
+      blog(`[pageerror] ${String(e).slice(0, 500)}`);
+      noteConsole('pageerror', String(e).slice(0, 300));
+    });
+    page.on('requestfailed', (r) => {
+      const u = r.url();
+      if (/favicon\.ico/.test(u)) return;
+      const err = r.failure()?.errorText || 'failed';
+      blog(`[requestfailed] ${u} ${err}`);
+      noteConsole('requestfailed', `${r.method()} ${u} — ${err}`, u);
+    });
+    page.on('response', (r) => {
+      if (r.status() < 400) return;
+      const u = r.url();
+      if (/favicon\.ico/.test(u)) return;
+      blog(`[http ${r.status()}] ${u}`);
+      noteConsole(`http${r.status()}`, `HTTP ${r.status()} for ${u}`, u);
+    });
     cdp = await context.newCDPSession(page);
     capturer = makeCapturer(page, cdp);
 
@@ -872,14 +1153,24 @@ async function runPlayer(browser, apiKey, char) {
     plog(`player=${char.id} url=${args.url} viewport=${viewport.width}x${viewport.height} webgpu=${JSON.stringify(gpu)}`);
 
     const system = buildSystemPrompt(char, args.goal, viewport);
-    const history = [];
     const seenProblems = new Set();
     let prevAction = null;
     let consecutiveFailed = 0;
     let consecutiveNetworkFailures = 0;
     const deadline = playerStart + PLAYER_TIME_MS;
+    // Oracle state
+    let prevStepShot = null; // PNG buffer of the screenshot before the last action
+    let prevExpect = null; // { expect, action, replayBefore, step }
+    let expectStreak = { key: '', count: 0, action: null, firstStep: 0 };
+    let pendingCanvasDead = null;
+    const pressMap = new Map();
+    const rides = [{ shots: [] }]; // screenshots per play of a level (ride 0 = first play)
+    let rideIndex = 0;
+    let rideChecks = 0;
+    let lastActionEndAt = 0;
 
     for (let step = 1; step <= args.maxSteps; step++) {
+      currentStep = step;
       if (Date.now() >= deadline) {
         result.stopReason = 'time limit (4 min)';
         break;
@@ -909,20 +1200,121 @@ async function runPlayer(browser, apiKey, char) {
       writeFileSync(shotPath, shot);
       lastShotPath = shotPath;
       result.lastScreenshot = rel(shotPath);
+      for (const n of result.problems) if (!n.screenshot) n.screenshot = rel(shotPath);
       const dataUrl = `data:image/png;base64,${shot.toString('base64')}`;
+      const prevDataUrl = prevStepShot ? `data:image/png;base64,${prevStepShot.toString('base64')}` : null;
+
+      // Same-twice probe: in a 2nd (or later) play of a level, compare this moment with the
+      // most similar moment of the first play and ask the model if the game objects look the same.
+      if (rideIndex === 1 && rides[1].shots.length < 1 && !rides[1].noted && rides[0].shots.length > 0 && Date.now() < deadline) {
+        try {
+          let best = null;
+          for (const s of rides[0].shots) {
+            const d = await pixelDiff(page, s.buf, shot);
+            if (!best || d.meanDiff < best.meanDiff) best = { ...s, meanDiff: d.meanDiff };
+          }
+          if (best && best.meanDiff < 30) {
+            retryStats.oracleCalls++;
+            const judge = await callStructured(apiKey, {
+              system:
+                'You compare two screenshots of the same web game from a first play and a second play of the same level. ' +
+                'Ignore expected progress (score, number of items, position along the track) and ignore weather or particle motion. ' +
+                'Look only at how the same game objects look (colours, textures, parts present). ' +
+                'A visible change in how the objects look (different colours, missing textures or parts) is a problem. ' +
+                'If the two screenshots are not the same moment at all, answer same=true with what_changed="different moment". ' +
+                'Reply with ONLY one JSON object, no prose, no markdown: {"same":true|false,"what_changed":"short description"}',
+              userContent: [
+                {
+                  type: 'text',
+                  text: `Screenshot 1 is an earlier play (step ${best.step}); screenshot 2 is the same kind of moment in a later play (step ${step}). Do the same game objects look the same?`,
+                },
+                { type: 'image_url', image_url: { url: `data:image/png;base64,${best.buf.toString('base64')}` } },
+                { type: 'image_url', image_url: { url: dataUrl } },
+              ],
+              parse: (parsed) =>
+                parsed && typeof parsed.same === 'boolean'
+                  ? { same: parsed.same, whatChanged: String(parsed.what_changed || parsed.what || '').slice(0, 240) }
+                  : null,
+              onLog: (msg) => plog(`player=${char.id} step=${step} same_twice ${msg}`),
+              deadline,
+            });
+            if (judge.ok) {
+              recordCall('oracle', char.id, step, judge.res);
+              result.modelTimes.push(judge.res.ms);
+              result.tokens += judge.res.totalTokens || 0;
+              if (judge.res.cost !== null) {
+                result.costShown = true;
+                result.cost += judge.res.cost;
+              }
+              oracleStats.same_twice_checks++;
+              const jv = judge.value;
+              plog(`player=${char.id} step=${step} same_twice same=${jv.same} what=${JSON.stringify(jv.whatChanged)}`);
+              if (jv.same === false) {
+                oracleStats.same_twice_notes++;
+                rides[rideIndex].noted = true;
+                pushOracleNote({
+                  id: `${char.id}-s${step}-same`,
+                  player: char.id,
+                  character: char.label,
+                  step,
+                  kind: 'broken',
+                  what: `Same moment looks different on a later play: ${jv.whatChanged || 'game objects changed'}`,
+                  where: `replay: step ${best.step} vs step ${step}`,
+                  at: stepAt,
+                  screenshot: rel(shotPath),
+                  clip: null,
+                  actions_before: [...history.slice(-5)],
+                  source: 'oracle:same',
+                  replay_actions: cloneActions(actionLog),
+                  oracle: {
+                    type: 'same',
+                    ride1_actions: best.actionsBefore.map((e) => ({ action: e.action, gapMs: e.gapMs })),
+                    ride2_actions: cloneActions(actionLog),
+                    what_changed: jv.whatChanged || '',
+                    viewport: { width: viewport.width, height: viewport.height },
+                  },
+                });
+              }
+            }
+          }
+        } catch {
+          // probe must never end a player
+        }
+      }
+      rides[rideIndex].shots.push({ step, buf: shot, actionsBefore: cloneActions(actionLog) });
 
       result.steps = step;
       retryStats.stepCalls++;
+      const userContent = [];
+      userContent.push({ type: 'text', text: userText(history, prevExpect) });
+      if (prevDataUrl && prevExpect) {
+        userContent.push({ type: 'text', text: 'PREVIOUS screenshot (before your last action):' });
+        userContent.push({ type: 'image_url', image_url: { url: prevDataUrl } });
+        userContent.push({ type: 'text', text: 'CURRENT screenshot (after your last action):' });
+      }
+      userContent.push({ type: 'image_url', image_url: { url: dataUrl } });
       const out = await callStructured(apiKey, {
         system,
-        userContent: [
-          { type: 'text', text: userText(history) },
-          { type: 'image_url', image_url: { url: dataUrl } },
-        ],
+        userContent,
         parse: (parsed) => {
           const a = normalizeAction(parsed, viewport, char);
           if (!a) return null;
-          return { action: a, prob: normalizeProblem(parsed?.problem) };
+          const chk = String(parsed?.check ?? '').toLowerCase().replace(/[\s-]+/g, '_');
+          const check = /^(met|not_met|surprise)$/.test(chk) ? chk : null;
+          let de = null;
+          if (parsed?.double_effect && typeof parsed.double_effect === 'object') {
+            const what = String(parsed.double_effect.what || parsed.double_effect.description || '').trim().slice(0, 240);
+            const where = String(parsed.double_effect.where || '').trim().slice(0, 160);
+            if (what || where) de = { what: what || 'one input caused two effects', where };
+          }
+          return {
+            action: a,
+            prob: normalizeProblem(parsed?.problem),
+            expect: String(parsed?.expect ?? '').trim().slice(0, 160),
+            check,
+            checkNote: String(parsed?.check_note ?? parsed?.check_reason ?? '').trim().slice(0, 200),
+            doubleEffect: de,
+          };
         },
         onLog: (msg) => {
           const line = `player=${char.id} step=${step} ${msg}`;
@@ -985,6 +1377,116 @@ async function runPlayer(browser, apiKey, char) {
       let action = out.value.action;
       const prob = out.value.prob;
       live?.pushStep(char.id, step);
+
+      // ---- Oracle 1: expect, then check (compared with the previous screenshot) ----
+      const checkVal = out.value.check;
+      const checkNote = out.value.checkNote || '';
+      const expectVal = out.value.expect || '';
+      if (prevExpect && prevExpect.expect && checkVal) {
+        oracleStats.expectations++;
+        if (checkVal === 'met') {
+          oracleStats.met++;
+          expectStreak = { key: '', count: 0, action: null, expect: '' };
+        } else {
+          if (checkVal === 'not_met') oracleStats.not_met++;
+          else oracleStats.surprise++;
+          const key = `${prevExpect.expect} ${checkNote}`.trim();
+          const sameAsStreak =
+            expectStreak.count > 0 &&
+            (textJaccard(expectStreak.key, key) >= 0.4 ||
+              (expectStreak.expect === prevExpect.expect && actionsSimilar(expectStreak.action, prevExpect.action)));
+          if (sameAsStreak) expectStreak.count++;
+          else expectStreak = { key, count: 1, action: prevExpect.action, expect: prevExpect.expect };
+          if (expectStreak.count >= 2) {
+            pushOracleNote({
+              id: `${char.id}-s${step}-expect`,
+              player: char.id,
+              character: char.label,
+              step,
+              kind: 'broken',
+              what: `Expectation ${checkVal === 'not_met' ? 'not met' : 'surprise'} twice in a row: ${
+                prevExpect.expect
+              }${checkNote ? ` (${checkNote})` : ''}`,
+              where: actionSummary(prevExpect.action),
+              at: stepAt,
+              screenshot: rel(shotPath),
+              clip: null,
+              actions_before: [...history.slice(-5)],
+              source: 'oracle:expect',
+              replay_actions: prevExpect.replayBefore.map((e) => ({ action: e.action, gapMs: e.gapMs })),
+              oracle: {
+                type: 'expect',
+                expectation: prevExpect.expect,
+                check: checkVal,
+                check_note: checkNote,
+                action: prevExpect.action,
+                viewport: { width: viewport.width, height: viewport.height },
+              },
+            });
+            expectStreak.count = 0;
+          }
+        }
+      }
+
+      // ---- Oracle 2: dead input candidate on the game canvas (needs the model's check) ----
+      if (pendingCanvasDead) {
+        if (checkVal === 'not_met' || checkVal === 'surprise') {
+          oracleStats.dead_inputs++;
+          pendingCanvasDead.entry.notedDead = true;
+          pushOracleNote({
+            id: `${char.id}-s${pendingCanvasDead.step}-dead`,
+            player: char.id,
+            character: char.label,
+            step: pendingCanvasDead.step,
+            kind: 'broken',
+            what: `Input had no effect: click at (${pendingCanvasDead.x},${pendingCanvasDead.y}) changed almost no pixels in 1.5 s`,
+            where: `${pendingCanvasDead.x},${pendingCanvasDead.y} (${pendingCanvasDead.target.tag})`,
+            at: stepAt,
+            screenshot: rel(pendingCanvasDead.shotPath),
+            clip: null,
+            actions_before: [...history.slice(-5)],
+            source: 'oracle:dead',
+            replay_actions: [...pendingCanvasDead.replayBefore],
+            oracle: {
+              type: 'dead',
+              action: pendingCanvasDead.action,
+              x: pendingCanvasDead.x,
+              y: pendingCanvasDead.y,
+              target: pendingCanvasDead.target,
+              viewport: { width: viewport.width, height: viewport.height },
+            },
+          });
+        }
+        pendingCanvasDead = null;
+      }
+
+      // ---- Oracle 3: double effect (one input caused two different effects) ----
+      if (out.value.doubleEffect && prevExpect) {
+        const de = out.value.doubleEffect;
+        oracleStats.double_effects++;
+        pushOracleNote({
+          id: `${char.id}-s${step}-double`,
+          player: char.id,
+          character: char.label,
+          step,
+          kind: 'broken',
+          what: `One input caused two different effects: ${de.what}`,
+          where: de.where || actionSummary(prevExpect.action),
+          at: stepAt,
+          screenshot: rel(shotPath),
+          clip: null,
+          actions_before: [...history.slice(-5)],
+          source: 'oracle:double',
+          replay_actions: prevExpect.replayBefore.map((e) => ({ action: e.action, gapMs: e.gapMs })),
+          oracle: {
+            type: 'double',
+            action: prevExpect.action,
+            description: de.what,
+            where: de.where,
+            viewport: { width: viewport.width, height: viewport.height },
+          },
+        });
+      }
       if (prob) {
         const key = `${prob.kind}|${prob.what.toLowerCase().replace(/\s+/g, ' ').trim()}`;
         if (!seenProblems.has(key)) {
@@ -1064,7 +1566,11 @@ async function runPlayer(browser, apiKey, char) {
         }
       }
       if (char.id !== 'impatient' || action.action !== 'wait') prevAction = action;
-      history.push(`step ${step}: ${JSON.stringify(action)}`);
+      history.push(
+        `step ${step}: ${JSON.stringify(action)} | expect: ${expectVal || '(none)'} | check: ${checkVal || '(none)'}${
+          checkNote ? ` (${checkNote})` : ''
+        }`,
+      );
 
       if (action.action === 'done') {
         const note = action.note || '';
@@ -1081,6 +1587,17 @@ async function runPlayer(browser, apiKey, char) {
         break;
       }
 
+      const replayBefore = cloneActions(actionLog);
+      const nowT = Date.now();
+      if (actionLog.length && lastActionEndAt && !actionLog[actionLog.length - 1].gapMs) {
+        actionLog[actionLog.length - 1].gapMs = Math.min(6000, Math.max(200, nowT - lastActionEndAt));
+      }
+      actionLog.push({ action, gapMs: 0 });
+      prevExpect = { expect: expectVal, action, replayBefore, step };
+      prevStepShot = shot;
+
+      let target = null;
+      if (action.action === 'click') target = await targetAt(page, action.x, action.y);
       try {
         const odd = await executeAction(page, action, char, cdp, step);
         if (odd.length) {
@@ -1092,7 +1609,108 @@ async function runPlayer(browser, apiKey, char) {
         result.errors.push(`action failed: ${String(e).slice(0, 200)}`);
         plog(`player=${char.id} step=${step} action_error=${JSON.stringify(String(e).slice(0, 200))}`);
       }
-      await page.waitForTimeout(char.waitMs);
+      lastActionEndAt = Date.now();
+
+      if (action.action === 'click') {
+        // ---- Oracle 2: dead input probe (1.5 s after a click/tap) ----
+        await page.waitForTimeout(Math.max(0, DEAD_WAIT_MS - char.waitMs));
+        let shotAfter = null;
+        try {
+          shotAfter = await shotWithRetry(capturer, { format: 'png', timeoutMs: 15_000 }, { tries: 1 });
+        } catch {
+          // probe skipped
+        }
+        if (shotAfter && target) {
+          const diff = await pixelDiff(page, shot, shotAfter);
+          const dead = diff.changedFrac < PIXEL_CHANGE_MIN_FRAC;
+          const ctrlKey = target.isControl
+            ? `dom:${target.tag}:${(target.text || target.id || target.role || '').slice(0, 40)}`
+            : target.isCanvas
+            ? `canvas:${Math.round(action.x / 24)}:${Math.round(action.y / 24)}`
+            : `point:${Math.round(action.x / 16)}:${Math.round(action.y / 16)}`;
+          let entry = pressMap.get(ctrlKey);
+          if (!entry) {
+            entry = { presses: 0, deadBefore: false, notedDead: false, firstReplay: replayBefore, firstAction: action, target };
+            pressMap.set(ctrlKey, entry);
+          }
+          entry.presses++;
+          if (entry.presses >= 2) oracleStats.presses_needing_2plus++;
+          if (entry.presses === 2) oracleStats.repeat_press_controls++;
+          const looksButton = target.isControl || target.isCanvas;
+          if (looksButton && dead) {
+            entry.deadBefore = true;
+            if (target.isControl) {
+              oracleStats.dead_inputs++;
+              entry.notedDead = true;
+              pushOracleNote({
+                id: `${char.id}-s${step}-dead`,
+                player: char.id,
+                character: char.label,
+                step,
+                kind: 'broken',
+                what: `Input had no effect: click at (${action.x},${action.y}) changed almost no pixels in 1.5 s`,
+                where: `${action.x},${action.y} (${target.tag}${target.text ? `: ${target.text}` : ''})`,
+                at: stepAt,
+                screenshot: rel(shotPath),
+                clip: null,
+                actions_before: [...history.slice(-5)],
+                source: 'oracle:dead',
+                replay_actions: replayBefore,
+                oracle: {
+                  type: 'dead',
+                  action,
+                  x: action.x,
+                  y: action.y,
+                  target,
+                  viewport: { width: viewport.width, height: viewport.height },
+                },
+              });
+            } else {
+              pendingCanvasDead = { x: action.x, y: action.y, target, replayBefore, step, shotPath, action, entry };
+            }
+          } else if (entry.deadBefore && !dead && entry.presses >= 2 && !entry.notedDead) {
+            entry.notedDead = true;
+            oracleStats.dead_inputs++;
+            pushOracleNote({
+              id: `${char.id}-s${step}-repeat`,
+              player: char.id,
+              character: char.label,
+              step,
+              kind: 'broken',
+              what: `Control needed 2+ presses: the same control (${action.x},${action.y}) did nothing on press 1 and worked on press ${entry.presses}`,
+              where: `${action.x},${action.y} (${target.tag}${target.text ? `: ${target.text}` : ''})`,
+              at: stepAt,
+              screenshot: rel(shotPath),
+              clip: null,
+              actions_before: [...history.slice(-5)],
+              source: 'oracle:repeat',
+              replay_actions: entry.firstReplay.map((e) => ({ action: e.action, gapMs: e.gapMs })),
+              oracle: {
+                type: 'repeat',
+                action: entry.firstAction,
+                x: action.x,
+                y: action.y,
+                target,
+                presses: entry.presses,
+                viewport: { width: viewport.width, height: viewport.height },
+              },
+            });
+          }
+          plog(
+            `player=${char.id} step=${step} dead_probe target=${JSON.stringify({ tag: target.tag, control: target.isControl, canvas: target.isCanvas, text: (target.text || '').slice(0, 40) })} changed_frac=${diff.changedFrac.toFixed(4)} dead=${dead}`,
+          );
+        }
+        // ---- Oracle 5: a Retry/Next/Again control starts a new play of the level ----
+        if (target && target.isControl && RESTART_RE.test(target.text || '')) {
+          rideIndex++;
+          rides.push({ shots: [] });
+          const rl = `player=${char.id} step=${step} ride_start index=${rideIndex} control=${JSON.stringify((target.text || '').slice(0, 40))}`;
+          plog(rl);
+          logLine(rl);
+        }
+      } else {
+        await page.waitForTimeout(char.waitMs);
+      }
       if (Date.now() >= deadline) {
         result.stopReason = 'time limit (4 min)';
         break;
@@ -1529,13 +2147,16 @@ async function verifyProblems(browser, apiKey, groups) {
   const results = new Array(groups.length);
   if (!groups.length) return results;
   let next = 0;
+  const isOracleGroup = (g) => (g.notes || []).length > 0 && g.notes.every((n) => String(n.source || '').startsWith('oracle:'));
   async function worker() {
     while (true) {
       const i = next++;
       if (i >= groups.length) return;
       const g = groups[i];
       try {
-        results[i] = await verifyOneProblem(browser, apiKey, g, i);
+        results[i] = isOracleGroup(g)
+          ? await verifyOracleGroup(browser, apiKey, g, i)
+          : await verifyOneProblem(browser, apiKey, g, i);
       } catch (e) {
         results[i] = {
           verdict: 'not_reproduced',
@@ -1559,11 +2180,430 @@ async function verifyProblems(browser, apiKey, groups) {
   return results;
 }
 
+// ---------- oracle 4: edge and fit probe (once per game) ----------
+
+const FIT_SYSTEM =
+  'You are a layout checker for a web game screenshot. Is any on-screen text, cue or button cut off at the edges of the screen, ' +
+  'or sitting under the screen edge? Only list text, cues or buttons that are actually clipped by the screen edge; ' +
+  'do not list things that are simply absent, and do not list game scenery (trees, rocks, sleds) unless a text, cue or button is cut off. ' +
+  'Reply with ONLY one JSON object, no prose, no markdown: {"cut_off":[{"what":"short description","where":"screen area"}]} (empty list if none).';
+
+async function runFitProbe(browser, apiKey) {
+  const fitDir = join(runDir, 'fit');
+  mkdirSync(fitDir, { recursive: true });
+  const shapes = [];
+  const fitNotes = [];
+  for (const shape of FIT_SHAPES) {
+    const label = `${shape.width}x${shape.height}`;
+    const rec = { shape: label, dom_items: 0, model_cut_off: 0, notes: 0 };
+    let context = null;
+    try {
+      const phone = shape.width <= 430;
+      context = await browser.newContext({
+        viewport: shape,
+        deviceScaleFactor: 1,
+        hasTouch: phone,
+        isMobile: phone,
+        permissions: [],
+      });
+      const page = await context.newPage();
+      const cdp = await context.newCDPSession(page);
+      const capturer = makeCapturer(page, cdp);
+      await page.goto(args.url, { waitUntil: 'load', timeout: 45_000 });
+      await page.waitForTimeout(2500);
+      const shot = await shotWithRetry(capturer, { format: 'png', timeoutMs: 20_000 }, { tries: 2 });
+      const shotPath = join(fitDir, `${label}.png`);
+      writeFileSync(shotPath, shot);
+      const at = Date.now();
+      const scan = await domFitScan(page);
+      rec.dom_items = scan.items.length;
+      const domNotes = [];
+      for (const item of scan.items.slice(0, 8)) {
+        const note = {
+          id: `fit-${label}-dom-${domNotes.length + 1}`,
+          player: 'fit-probe',
+          character: 'Edge probe',
+          step: 0,
+          kind: 'broken',
+          what: `Edge probe (${label}): ${item.isControl ? 'control' : 'text'} "${item.text.slice(0, 60)}" is ${
+            item.outsideViewport ? 'outside the viewport' : 'cut off'
+          }${item.clipped ? ' (clipped by container)' : ''}`,
+          where: `screen ${label}, ${item.tag} at ${item.rect.x},${item.rect.y} size ${item.rect.w}x${item.rect.h}`,
+          at,
+          screenshot: rel(shotPath),
+          clip: null,
+          actions_before: [],
+          source: 'oracle:fit',
+          replay_actions: [],
+          oracle: {
+            type: 'fit',
+            shape: label,
+            viewport: { width: shape.width, height: shape.height },
+            evidence: 'dom',
+            dom_item: item,
+            what: item.text,
+          },
+        };
+        domNotes.push(note);
+        fitNotes.push(note);
+        noteList.push(note);
+      }
+      retryStats.oracleCalls++;
+      const out = await callStructured(apiKey, {
+        system: FIT_SYSTEM,
+        userContent: [
+          { type: 'text', text: `Screenshot of the web game at ${label}. List anything cut off at the edges. Reply with only the JSON object.` },
+          { type: 'image_url', image_url: { url: `data:image/png;base64,${shot.toString('base64')}` } },
+        ],
+        parse: (parsed) => {
+          if (!parsed || typeof parsed !== 'object') return null;
+          const arr = Array.isArray(parsed.cut_off) ? parsed.cut_off : Array.isArray(parsed.items) ? parsed.items : null;
+          if (!arr) return parsed.none === true ? { cutOff: [] } : null;
+          const cutOff = arr
+            .map((x) => (typeof x === 'string' ? { what: x, where: '' } : { what: String(x?.what || x?.description || ''), where: String(x?.where || '') }))
+            .filter((x) => x.what)
+            .slice(0, 6);
+          return { cutOff };
+        },
+        onLog: (msg) => logLine(`fit ${label} ${msg}`),
+      });
+      if (out.ok) {
+        recordCall('oracle', 'fit-probe', 0, out.res);
+        rec.model_cut_off = out.value.cutOff.length;
+        for (const item of out.value.cutOff) {
+          const dup = domNotes.some(
+            (n) =>
+              textJaccard(n.what, item.what) > 0.3 ||
+              (n.oracle?.dom_item?.text && item.what.toLowerCase().includes(n.oracle.dom_item.text.toLowerCase())),
+          );
+          if (dup) continue;
+          const note = {
+            id: `fit-${label}-model-${fitNotes.length + 1}`,
+            player: 'fit-probe',
+            character: 'Edge probe',
+            step: 0,
+            kind: 'broken',
+            what: `Edge probe (${label}): model sees cut-off: ${item.what.slice(0, 120)}`,
+            where: `screen ${label}${item.where ? `, ${item.where}` : ''}`,
+            at,
+            screenshot: rel(shotPath),
+            clip: null,
+            actions_before: [],
+            source: 'oracle:fit',
+            replay_actions: [],
+            oracle: {
+              type: 'fit',
+              shape: label,
+              viewport: { width: shape.width, height: shape.height },
+              evidence: 'model',
+              what: item.what,
+              where: item.where,
+            },
+          };
+          fitNotes.push(note);
+          noteList.push(note);
+        }
+      } else {
+        rec.error = out.parseFailed ? 'model parse failed' : String(out.error).slice(0, 120);
+      }
+      rec.notes = domNotes.length + (fitNotes.filter((n) => n.id.startsWith(`fit-${label}-model-`)).length);
+    } catch (e) {
+      rec.error = String(e).slice(0, 160);
+    } finally {
+      try {
+        if (context) await context.close();
+      } catch {
+        // ignore
+      }
+    }
+    shapes.push(rec);
+    logLine(`fit shape=${label} dom_items=${rec.dom_items} model_cut_off=${rec.model_cut_off} notes=${rec.notes}${rec.error ? ` error=${JSON.stringify(rec.error)}` : ''}`);
+  }
+  return { shapes, notes: fitNotes };
+}
+
+// ---------- oracle checker probes (re-run the probe) ----------
+
+async function verifyOracleNote(browser, apiKey, note, checkerId) {
+  const o = note.oracle || {};
+  const shape = o.viewport || { width: 1280, height: 800 };
+  const phone = shape.width <= 430;
+  const char = { id: checkerId, label: 'Checker', phone, waitMs: 400, breaker: false, keyboardOnly: false };
+  let context = null;
+  let page = null;
+  let cdp = null;
+  let capturer = null;
+  const probeDir = join(runDir, 'players', checkerId);
+  mkdirSync(probeDir, { recursive: true });
+  const out = { verdict: 'not_reproduced', reason: '', steps: 0, duration_s: 0, checker: checkerId, clip: null, screenshot: null };
+  const start = Date.now();
+  let shotPathOut = null;
+  const consoleHits = [];
+  const normSig = (s) => String(s || '').toLowerCase().replace(/\s+/g, ' ').replace(/\d+/g, '#').slice(0, 200);
+  try {
+    context = await browser.newContext({
+      viewport: shape,
+      deviceScaleFactor: 1,
+      hasTouch: phone,
+      isMobile: phone,
+      permissions: [],
+    });
+    page = await context.newPage();
+    if (o.type === 'console') {
+      page.on('console', (m) => {
+        if (m.type() === 'error') consoleHits.push({ kind: 'console.error', message: m.text().slice(0, 300), where: '' });
+      });
+      page.on('pageerror', (e) => consoleHits.push({ kind: 'pageerror', message: String(e).slice(0, 300), where: '' }));
+      page.on('requestfailed', (r) => {
+        const u = r.url();
+        if (/favicon\.ico/.test(u)) return;
+        consoleHits.push({ kind: 'requestfailed', message: `${r.method()} ${u} — ${r.failure()?.errorText || 'failed'}`, where: u });
+      });
+      page.on('response', (r) => {
+        if (r.status() < 400) return;
+        const u = r.url();
+        if (/favicon\.ico/.test(u)) return;
+        consoleHits.push({ kind: `http${r.status()}`, message: `HTTP ${r.status()} for ${u}`, where: u });
+      });
+    }
+    cdp = await context.newCDPSession(page);
+    capturer = makeCapturer(page, cdp);
+    await page.goto(args.url, { waitUntil: 'load', timeout: 45_000 });
+    await page.waitForTimeout(2500);
+    const snap = async (name) => {
+      const b = await shotWithRetry(capturer, { format: 'png', timeoutMs: 20_000 }, { tries: 2 });
+      const p = join(probeDir, name);
+      writeFileSync(p, b);
+      if (!shotPathOut) shotPathOut = p;
+      return b;
+    };
+    const replay = async (actions) => {
+      await replayActions(page, actions, char, cdp);
+      out.steps += (actions || []).length;
+    };
+    const modelJudge = async (system, userContent) => {
+      retryStats.oracleCalls++;
+      const r = await callStructured(apiKey, {
+        system,
+        userContent,
+        parse: (p) => (p && typeof p === 'object' ? p : null),
+        onLog: () => {},
+      });
+      if (r.ok) recordCall('oracle', checkerId, out.steps, r.res);
+      return r.ok ? r.value : null;
+    };
+
+    if (o.type === 'dead' || o.type === 'repeat') {
+      await replay(note.replay_actions);
+      const before = await snap('probe-before.png');
+      await executeAction(page, o.action, char, cdp, 1);
+      out.steps++;
+      await page.waitForTimeout(DEAD_WAIT_MS);
+      const after = await snap('probe-after.png');
+      const d1 = await pixelDiff(page, before, after);
+      if (o.type === 'dead') {
+        if (d1.changedFrac < PIXEL_CHANGE_MIN_FRAC) {
+          out.verdict = 'confirmed';
+          out.reason = `re-ran probe: click at (${o.x},${o.y}) changed ${(d1.changedFrac * 100).toFixed(2)}% of the screen in 1.5 s`;
+        } else {
+          out.reason = `re-ran probe: click at (${o.x},${o.y}) changed ${(d1.changedFrac * 100).toFixed(2)}% of the screen`;
+        }
+      } else if (d1.changedFrac >= PIXEL_CHANGE_MIN_FRAC) {
+        out.reason = 're-ran probe: the first press already changed the screen';
+      } else {
+        await executeAction(page, o.action, char, cdp, 2);
+        out.steps++;
+        await page.waitForTimeout(DEAD_WAIT_MS);
+        const after2 = await snap('probe-after2.png');
+        const d2 = await pixelDiff(page, after, after2);
+        if (d2.changedFrac >= PIXEL_CHANGE_MIN_FRAC) {
+          out.verdict = 'confirmed';
+          out.reason = 're-ran probe: press 1 changed nothing, press 2 changed the screen';
+        } else {
+          out.reason = 're-ran probe: neither press changed the screen';
+        }
+      }
+    } else if (o.type === 'expect') {
+      await replay(note.replay_actions);
+      const before = await snap('probe-before.png');
+      if (o.action) {
+        await executeAction(page, o.action, char, cdp, 1);
+        out.steps++;
+      }
+      await page.waitForTimeout(DEAD_WAIT_MS);
+      const after = await snap('probe-after.png');
+      const j = await modelJudge(
+        'You check whether a player\'s expectation for one action came true. Look at the screenshot BEFORE the action and AFTER it. ' +
+          'If the action was a click or tap that missed the control the expectation names (the control is visible elsewhere on the screen), ' +
+          'answer "tester_error". Reply with ONLY one JSON object, no prose, no markdown: {"result":"met|not_met|surprise|tester_error","reason":"one short sentence"}',
+        [
+          { type: 'text', text: `The action was ${JSON.stringify(o.action)}. The player expected: ${JSON.stringify(o.expectation)}. Screenshot 1 is before the action, screenshot 2 is after. Did the expectation happen?` },
+          { type: 'image_url', image_url: { url: `data:image/png;base64,${before.toString('base64')}` } },
+          { type: 'image_url', image_url: { url: `data:image/png;base64,${after.toString('base64')}` } },
+        ],
+      );
+      const res = String(j?.result || '').toLowerCase().replace(/[\s-]+/g, '_');
+      if (res === 'not_met' || res === 'surprise') {
+        out.verdict = 'confirmed';
+        out.reason = `re-ran the action: expectation "${o.expectation}" -> ${res} (${j?.reason || ''})`;
+      } else if (res === 'tester_error') {
+        out.verdict = 'tester_error';
+        out.reason = `re-ran the action: the action missed its target (${j?.reason || 'tester miss'})`;
+      } else {
+        out.reason = `re-ran the action: expectation was ${res || 'met'} (${j?.reason || 'no reason'})`;
+      }
+    } else if (o.type === 'double') {
+      await replay(note.replay_actions);
+      const before = await snap('probe-before.png');
+      if (o.action) {
+        await executeAction(page, o.action, char, cdp, 1);
+        out.steps++;
+      }
+      await page.waitForTimeout(DEAD_WAIT_MS);
+      const after = await snap('probe-after.png');
+      const j = await modelJudge(
+        'You judge one input on a web game. Screenshot 1 is before the input and screenshot 2 is after it. Did this single input cause TWO different effects ' +
+          '(for example a menu or button was activated AND the game world also moved or changed at the same time)? ' +
+          'A single game action with a chain of gameplay results (one drag steers, the sled hits rocks, boxes fall) is ONE effect, not two. ' +
+          'Reply with ONLY one JSON object, no prose, no markdown: {"double":true|false,"what":"one short sentence"}',
+        [
+          { type: 'text', text: `The single input was ${JSON.stringify(o.action)}. Reported: ${JSON.stringify(o.description)}.` },
+          { type: 'image_url', image_url: { url: `data:image/png;base64,${before.toString('base64')}` } },
+          { type: 'image_url', image_url: { url: `data:image/png;base64,${after.toString('base64')}` } },
+        ],
+      );
+      if (j && j.double === true) {
+        out.verdict = 'confirmed';
+        out.reason = `re-ran the input: two effects — ${j.what || o.description}`;
+      } else {
+        out.reason = `re-ran the input: not judged as two effects (${j?.what || 'single effect'})`;
+      }
+    } else if (o.type === 'same') {
+      await replay(o.ride1_actions);
+      const s1 = await snap('probe-ride1.png');
+      await page.goto(args.url, { waitUntil: 'load', timeout: 45_000 });
+      await page.waitForTimeout(2500);
+      await replay(o.ride2_actions);
+      const s2 = await snap('probe-ride2.png');
+      const j = await modelJudge(
+        'You compare two screenshots of the same web game from a first play and a second play of the same level. ' +
+          'Ignore expected progress (score, number of items, position along the track) and ignore weather or particle motion. ' +
+          'Look only at how the same game objects look (colours, textures, parts present). ' +
+          'A visible change in how the objects look (different colours, missing textures or parts) is a problem. ' +
+          'If the two screenshots are not the same moment at all, answer same=true with what_changed="different moment". ' +
+          'Reply with ONLY one JSON object, no prose, no markdown: {"same":true|false,"what_changed":"one short sentence"}',
+        [
+          { type: 'text', text: `Screenshot 1 is the first play, screenshot 2 is the second play. Reported change: ${JSON.stringify(o.what_changed || '')}.` },
+          { type: 'image_url', image_url: { url: `data:image/png;base64,${s1.toString('base64')}` } },
+          { type: 'image_url', image_url: { url: `data:image/png;base64,${s2.toString('base64')}` } },
+        ],
+      );
+      if (j && j.same === false) {
+        out.verdict = 'confirmed';
+        out.reason = `re-ran both plays: same objects differ — ${j.what_changed || o.what_changed}`;
+      } else {
+        out.reason = `re-ran both plays: objects look the same (${j?.what_changed || 'same'})`;
+      }
+    } else if (o.type === 'fit') {
+      const scan = await domFitScan(page);
+      const shot = await snap('probe-fit.png');
+      const domItem = o.dom_item;
+      let domMatch = null;
+      if (domItem) {
+        domMatch = scan.items.find(
+          (it) =>
+            (it.tag === domItem.tag && it.text === domItem.text) ||
+            (Math.abs(it.rect.x - domItem.rect.x) <= 6 && Math.abs(it.rect.y - domItem.rect.y) <= 6),
+        );
+      }
+      if (domMatch) {
+        out.verdict = 'confirmed';
+        out.reason = `re-ran edge probe at ${o.shape}: ${domMatch.tag} "${domMatch.text.slice(0, 40)}" is still cut off at ${domMatch.rect.x},${domMatch.rect.y}`;
+      } else if (!domItem && scan.items.length) {
+        out.verdict = 'confirmed';
+        out.reason = `re-ran edge probe at ${o.shape}: ${scan.items.length} cut-off element(s) found (${scan.items[0].tag} "${scan.items[0].text.slice(0, 30)}")`;
+      } else {
+        const j = await modelJudge(FIT_SYSTEM, [
+          { type: 'text', text: `Screenshot of the web game at ${o.shape}. Reported: ${JSON.stringify(note.what)}` },
+          { type: 'image_url', image_url: { url: `data:image/png;base64,${shot.toString('base64')}` } },
+        ]);
+        const arr = Array.isArray(j?.cut_off) ? j.cut_off : [];
+        if (arr.length) {
+          out.verdict = 'confirmed';
+          out.reason = `re-ran edge probe at ${o.shape}: model sees ${arr.length} cut-off item(s): ${String(arr[0]?.what || arr[0] || '').slice(0, 80)}`;
+        } else {
+          out.reason = `re-ran edge probe at ${o.shape}: nothing cut off found again`;
+        }
+      }
+    } else if (o.type === 'console') {
+      if (note.replay_actions && note.replay_actions.length) await replay(note.replay_actions);
+      await page.waitForTimeout(1500);
+      const wantSig = normSig(`${o.errorKind}|${o.message}`);
+      const wantWhere = String(o.where || '');
+      const hit = consoleHits.find(
+        (h) =>
+          normSig(`${h.kind}|${h.message}`) === wantSig ||
+          (h.kind === o.errorKind && wantWhere && String(h.where || '').includes(wantWhere)),
+      );
+      if (hit) {
+        out.verdict = 'confirmed';
+        out.reason = `re-ran the page and the same ${o.errorKind} happened again: ${String(hit.message).slice(0, 120)}`;
+      } else {
+        out.reason = `re-ran the page: the ${o.errorKind} did not happen again (${consoleHits.length} other error(s))`;
+      }
+    } else {
+      out.reason = 'unknown oracle note type';
+    }
+  } catch (e) {
+    out.reason = 'probe error: ' + String(e).slice(0, 160);
+  } finally {
+    try {
+      if (context) await context.close();
+    } catch {
+      // ignore
+    }
+  }
+  out.duration_s = Math.round((Date.now() - start) / 1000);
+  out.screenshot = shotPathOut ? rel(shotPathOut) : null;
+  return out;
+}
+
+async function verifyOracleGroup(browser, apiKey, group, idx) {
+  const checkerId = `checker-${idx + 1}`;
+  const fullNotes = (group.notes || [])
+    .map((n) => noteList.find((x) => x.id === n.id))
+    .filter(Boolean)
+    .slice(0, 1);
+  const probes = [];
+  for (const n of fullNotes) {
+    const r = await verifyOracleNote(browser, apiKey, n, checkerId);
+    probes.push({ note: n.id, source: n.source, ...r });
+    if (r.verdict === 'confirmed') break;
+  }
+  const conf = probes.find((p) => p.verdict === 'confirmed');
+  const allTester = probes.length > 0 && probes.every((p) => p.verdict === 'tester_error');
+  return {
+    verdict: conf ? 'confirmed' : allTester ? 'tester_error' : 'not_reproduced',
+    reason:
+      conf?.reason ||
+      probes.map((p) => p.reason).filter(Boolean).slice(0, 2).join(' | ') ||
+      'probe did not reproduce',
+    severity: conf ? group.severity || 'major' : null,
+    steps: probes.reduce((a, p) => a + (p.steps || 0), 0),
+    duration_s: probes.reduce((a, p) => a + (p.duration_s || 0), 0),
+    checker: checkerId,
+    clip: null,
+    screenshot: conf?.screenshot || probes[0]?.screenshot || null,
+    oracle_probe: true,
+    probes,
+  };
+}
+
 // ---------- join problems (text only) ----------
 
 const JOIN_SYSTEM = `You join playtest problem notes from several AI players of the same web game.
-Notes are JSON objects with id, player, step, kind (stuck|broken|confusing|slow), what, where, actions_before.
-Group notes that describe the SAME problem (same cause, screen or behavior), even when worded differently.
+Notes are JSON objects with id, player, step, kind (stuck|broken|confusing|slow), what, where, actions_before, source.
+Some notes come from automatic oracles (source starts with oracle:): expect-check, dead input, double effect, edge/fit, same-twice, console error. Treat them as valid problem notes and group notes that describe the SAME problem (same cause, screen or behavior), even when worded differently.
 Reply with ONLY one JSON object, no prose, no markdown:
 {"groups":[{"title":"short problem title","kind":"stuck|broken|confusing|slow","severity":"blocker|major|minor","fix":"one-line fix idea","note_ids":["id1","id2"],"steps_to_repeat":["short concrete step to reproduce"]}]}
 Rules: every note id appears in exactly one group. kind is the most common kind in the group.
@@ -1604,6 +2644,7 @@ async function joinProblems(apiKey) {
     what: n.what,
     where: n.where,
     actions_before: n.actions_before,
+    source: n.source,
   }));
 
   let joined = null;
@@ -1751,7 +2792,7 @@ function sampleMemory() {
 }
 
 function retrySummary() {
-  const jsonCalls = retryStats.stepCalls + retryStats.verifyCalls + retryStats.joinCalls;
+  const jsonCalls = retryStats.stepCalls + retryStats.verifyCalls + retryStats.joinCalls + retryStats.oracleCalls;
   const totalRetries = retryStats.parseRetries + retryStats.networkRetries;
   const pct = (n) => (jsonCalls ? Math.round((n / jsonCalls) * 1000) / 10 : 0);
   return {
@@ -1769,6 +2810,7 @@ let exitCode = 0;
 let joinedOutput = null;
 let peakMemMb = 0;
 let memTimer = null;
+let fitProbe = null;
 
 try {
   const apiKey = readApiKey();
@@ -1806,6 +2848,15 @@ try {
       logLine(`mem node_mb=${m.nodeMb} chromium_mb=${m.chromiumMb} total_mb=${m.totalMb} peak_mb=${peakMemMb}`);
     }
   }, 5000);
+
+  // Oracle 4: edge and fit probe, once per game, before the players start.
+  try {
+    fitProbe = await runFitProbe(browser, apiKey);
+    logLine(`fit_probe shapes=${fitProbe.shapes.length} notes=${fitProbe.notes.length}`);
+  } catch (e) {
+    errors.push('fit probe: ' + String(e).slice(0, 200));
+    logLine(`fit_probe_error=${JSON.stringify(String(e).slice(0, 200))}`);
+  }
 
   // More than 10 players run as rounds of 10 (sequentially), so the live wall and the
   // renderers never fight over one GPU and no player times out on a screenshot at step 1.
@@ -1929,6 +2980,20 @@ try {
     joinedOutput.avg_call_ms = total.avg;
     joinedOutput.slowest_call = total.slowest;
     joinedOutput.peak_mem_mb = peakMemMb;
+    const oraclePlayers = {};
+    for (const p of playerResults) {
+      if (p.oracleStats) oraclePlayers[p.id] = p.oracleStats;
+    }
+    const oracleTotals = {};
+    for (const st of Object.values(oraclePlayers)) {
+      for (const [k, v] of Object.entries(st)) oracleTotals[k] = (oracleTotals[k] || 0) + (typeof v === 'number' ? v : 0);
+    }
+    joinedOutput.oracle = {
+      fit: fitProbe?.shapes || [],
+      fit_notes: fitProbe?.notes?.length || 0,
+      players: oraclePlayers,
+      totals: oracleTotals,
+    };
     writeFileSync(problemsPath, JSON.stringify(joinedOutput, null, 2) + '\n');
   }
 
@@ -1986,6 +3051,30 @@ try {
   md.push(`- Report: ${reportPath ? 'report.html' : 'n/a'}`);
   md.push(`- Errors: ${errors.length ? errors.join(' | ') : 'none'}`);
   md.push('');
+  md.push('## Oracles');
+  md.push('');
+  const ot = {};
+  for (const p of playerResults) {
+    for (const [k, v] of Object.entries(p.oracleStats || {})) ot[k] = (ot[k] || 0) + v;
+  }
+  md.push(
+    `- Totals: expectations ${ot.expectations || 0} (met ${ot.met || 0}, not met ${ot.not_met || 0}, surprise ${
+      ot.surprise || 0
+    }), dead inputs ${ot.dead_inputs || 0}, controls needing 2+ presses ${ot.repeat_press_controls || 0}, double effects ${
+      ot.double_effects || 0
+    }, same-twice checks ${ot.same_twice_checks || 0} (notes ${ot.same_twice_notes || 0}), console errors ${ot.console_errors || 0}`,
+  );
+  if (fitProbe) {
+    md.push(`- Edge/fit probe: ${fitProbe.notes.length} note(s) across ${fitProbe.shapes.length} screen shapes`);
+    for (const s of fitProbe.shapes) {
+      md.push(
+        `  - ${s.shape}: DOM cut-off ${s.dom_items}, model cut-off ${s.model_cut_off}, notes ${s.notes}${
+          s.error ? `, error ${s.error}` : ''
+        }`,
+      );
+    }
+  }
+  md.push('');
   md.push('## Players');
   md.push('');
   md.push('| Player | Character | Viewport | Finished? | Steps | Stop reason | Problems | Cost | Slowest call |');
@@ -2029,6 +3118,12 @@ try {
       md.push('- Problems: none');
     }
     if (p.errors.length) md.push(`- Errors: ${p.errors.join(' | ')}`);
+    if (p.oracleStats) {
+      const s = p.oracleStats;
+      md.push(
+        `- Oracles: expectations ${s.expectations} (met ${s.met}, not met ${s.not_met}, surprise ${s.surprise}), dead inputs ${s.dead_inputs}, controls needing 2+ presses ${s.repeat_press_controls} (extra presses ${s.presses_needing_2plus}), double effects ${s.double_effects}, same-twice checks ${s.same_twice_checks} (notes ${s.same_twice_notes}), console errors ${s.console_errors}`,
+      );
+    }
     md.push('');
   }
 
