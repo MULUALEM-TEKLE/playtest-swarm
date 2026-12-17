@@ -245,7 +245,8 @@ const PAGE = `<!doctype html>
       for (const p of s.players) {
         const t = tiles.get(p.id);
         if (!t) continue;
-        t.step.textContent = (p.status === 'playing' ? 'step ' : p.status + ' · ') + p.step;
+        t.step.textContent =
+          p.status === 'playing' ? 'step ' + p.step : p.status === 'queued' ? 'queued' : p.status + ' · ' + p.step;
         t.el.classList.toggle('done', p.status === 'done');
         t.thought.textContent = p.thought || '';
         if (lastFrame.get(p.id) !== p.frameVersion) {
@@ -291,7 +292,7 @@ export async function startLiveServer({ url, roster }) {
     players.set(r.id, {
       id: r.id,
       name: r.label,
-      viewport: r.phone ? '390x844' : '1280x800',
+      viewport: r.phone ? '390x844' : r.wide ? '3440x1080' : '1280x800',
       thought: 'loading…',
       step: 0,
       status: 'loading',

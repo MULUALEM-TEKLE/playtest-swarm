@@ -106,3 +106,48 @@ The Day 3 smoke runs (not in the table above): 6 short runs at 2–5 players and
 ![Day 3 money shot: the live wall with 20 AI players on Topheavy, 0.5 s frames, last thought per tile, 1920×1080](media/live.png)
 
 *`docs/media/live.png` — the `--live` wall during run `2026-12-17_144540` (20 players, Topheavy, 1920×1080). A red flash and PROBLEM badge appear on any tile that notes a problem; the report page from run `2026-12-17_145358` is `docs/media/report.png`.*
+
+---
+
+## Day 4 — 17 Dec 2026, 15:05–16:00 EAT — the time-machine bench
+
+**Tried:** prove Playtest Swarm finds real bugs by rebuilding our own sled game Top Heavy from just before five bugs we had fixed by hand (`<fix>^`), playing each old build with the normal 10-player swarm and a neutral goal, and checking every note with a fresh checker. Honest numbers either way. Also fix the Day 3 20-player failure where many live tiles showed `stopped · 1`.
+
+**Fix first — `stopped · 1` (screenshots, not the round limit).** In the Day 3 20-player run 8 players ended at step 1 with `page.screenshot: Timeout 30000ms exceeded` (the log showed `waiting for fonts to load…`). Cause: the live wall took a Playwright screenshot every 0.5 s per player on the same page as the step screenshot; 20 pages × 2 screenshot streams saturated the GPU and the 30 s timeout threw out of the player loop, ending the player. Changes in `swarm.mjs` / `live.mjs`:
+
+- Every screenshot now goes through **one serialized CDP chain per page** (`Page.captureScreenshot`, no font wait), with its own timeout and a retry; a failed step screenshot skips the step and keeps the player alive instead of ending it. Checkers use the same path.
+- **More than 10 players run as rounds of 10**, sequentially; players waiting for round 2 show `queued` on the live wall, and round 1 players finish normally — no dead `stopped · 1` tile.
+- Added `--wide` (one extra 3440×1080 player) for 32:9 layout checks.
+
+**Bench setup.** Exported each parent with `git -C /Users/xar/work-stuff/portal-studio/top-heavy archive <sha> | tar -x -C _/bench/<name>` (read-only; no worktree, no checkout, repo untouched, nothing committed). All five built with `pnpm run build` (Vite 8) in under 1 second; served on `127.0.0.1` one at a time with a tiny local static server. Neutral default goal on every run; the move-cue build used 9 standard players + 1 `wide` player at 3440×1080.
+
+**Bench results:**
+
+| Run | Build (`<fix>^`) | Bug that was in this build | Finished | Found / confirmed | Steps | Calls | Cost | Time | What happened |
+|---|---|---|---|---|---|---|---|---|---|
+| `2026-12-17_151138` | `d5c6dcd^` | Play click/tap sometimes did not start (breathing button) | 3/10 | 0 / 0 | 335 | 331 | $0.220229 | 312 s | All 10 first clicks on Play started the ride on the first try; the intermittent miss never happened in 10 tries; 0 notes |
+| `2026-12-17_151652` | `9c56127^` | Parcels lose skins after Retry/Next | 3/10 | 0 / 0 | 291 | 284 | $0.185201 | 360 s | Three players reached the results screen and answered `done`; **nobody pressed Next or Retry**, so the 2nd ride (the bug state) was never reached |
+| `2026-12-17_152254` | `4bfe9a8^` | Move cue under the screen edge at 32:9 | 3/10 | 0 / 0 | 344 | 344 | $0.231610 | 234 s | The `wide` player at 3440×1080 rode 40 steps with the Move cue clipped under the bottom edge (visible in `docs/media/bench-movecue.gif`) but raised no note |
+| `2026-12-17_152650` | `0dc824b^` | Unfair brake tips a tall stack | 2/10 | 1 / 0 (`tester_error`) | 324 | 340 | $0.230115 | 235 s | No brake note; the `impatient` rule fired on 3 ArrowRight presses (step 16). The checker replayed, steered into rocks, saw the OUCH screen and Retry button, and marked it `tester_error` |
+| `2026-12-17_153046` | `9291fee^` | Play click also steered the sled | 3/10 | 0 / 0 | 204 | 200 | $0.125805 | 409 s | All 9 non-keyboard players clicked Play left of centre (x≈448) and rode on without commenting on the initial steering offset; 0 notes |
+| `2026-12-17_154035` | control: live game | fixed bugs should be gone | 3/10 | 0 / 0 | 360 | 357 | $0.265185 | 246 s | Control, 10 players `--live`: 0 notes, 0 confirmed |
+| `2026-12-17_154617` | control: live game, 20 players `--live` | two rounds of 10, no dead tiles | 3/20 | 0 / 0 | 700 | 695 | $0.587740 | 605 s | Round 1 (10 players) then round 2 (10 players): no screenshot timeouts, no player stopped at step 1 (shortest 21 steps), 5,325 MB peak, 8.3% retry rate |
+
+**Total: found 0 of 5 real bugs that we had fixed by hand** (0 confirmed; 1 note raised and rejected as `tester_error`). Control: 0 found, 0 confirmed. Five bench runs cost **$0.992960** (1,498 steps); the two control runs cost $0.852925. Full method and evidence: [BENCH.md](BENCH.md).
+
+**What failed / what we learned:**
+
+- **The bench is a negative result, honestly reported.** Four runs raised no note at all. The models are good at "I am stuck / this does not respond" and bad at "this looks subtly wrong": an intermittent hit target, a missing skin on ride 2, a missing cue at 32:9, a physics edge case. The goal also stops players at the results screen (nobody pressed Next/Retry), and a model cannot miss a cue it never knew should be there.
+- **Verification did its job.** The one note that was raised (a rule-generated give-up on the fair-brake build) was replayed by a fresh checker and marked `tester_error` — the bench produced zero confirmed bugs.
+- **A transient DNS failure on the first control attempt.** `2026-12-17_153736` failed at `page.goto` with `ERR_NAME_NOT_RESOLVED` for all 10 players (0 calls, 20 s); `curl` showed the site up seconds later, and the re-run `2026-12-17_154035` succeeded. The failed run is kept in `_/runs/` and costs $0.
+- **The live game moved on.** <https://topheavy.mulualem.com> now has a stacking puzzle before the ride, so the control run is today's build. The before/after GIF for the Move cue uses the bench's own fix commit `4bfe9a8` (built in `_/bench/move-cue-fixed`): the cue is visible inside the bottom edge there and absent in `4bfe9a8^`.
+- **One 1-player smoke run** (`2026-12-17_151109`, 2 steps, 2 calls, $0.001115) proved the new CDP screenshot path before the bench.
+- **Model ids:** 2 of the 2,551 Day 4 calls (both step calls in control run `2026-12-17_154035`) returned `glm-5p3-flash` from Nexus `auto`; every other Day 4 call returned `deepseek-v4p1-flash-1214-ultrafast`. All completed normally.
+
+![Day 4 live wall: 20 players on Topheavy, 10 from round 1 finished and 10 from round 2 playing, no dead tiles](media/live-day4.png)
+
+*`docs/media/live-day4.png` — the `--live` wall during the Day 4 20-player control run `2026-12-17_154617` (two rounds of 10, 1920×1080). Top two rows: round 1 finished at steps 21–37; bottom two rows: round 2 playing. No tile shows `stopped · 1`.*
+
+![Time-machine bench: the buggy 4bfe9a8^ build at 3440x1080 has no Move cue; the fix commit 4bfe9a8 shows it inside the edge; the swarm did not report it](media/bench-movecue.gif)
+
+*`docs/media/bench-movecue.gif` — the bench's clearest real bug: `4bfe9a8^` at 3440×1080 (top) has the Move cue under the screen edge, `4bfe9a8` (bottom) keeps it inside the safe area. The wide player played the buggy build for 344 steps and never raised a note; the bench total was 0 of 5 confirmed.*

@@ -22,6 +22,8 @@ const PLAYER_TIME_MS = 4 * 60 * 1000;
 const MAX_TOKENS = 3000;
 const DESKTOP_VIEWPORT = { width: 1280, height: 800 };
 const PHONE_VIEWPORT = { width: 390, height: 844 };
+const WIDE_VIEWPORT = { width: 3440, height: 1080 };
+const viewportOf = (char) => (char.phone ? PHONE_VIEWPORT : char.wide ? WIDE_VIEWPORT : DESKTOP_VIEWPORT);
 const MAX_PLAYERS = 20;
 const MAX_VERIFY_STEPS = 15;
 const VERIFY_TIME_MS = 3 * 60 * 1000;
@@ -95,7 +97,7 @@ const CHARACTERS = [
 ];
 
 function parseArgs(argv) {
-  const out = { url: null, goal: DEFAULT_GOAL, players: 5, live: false, maxSteps: MAX_STEPS };
+  const out = { url: null, goal: DEFAULT_GOAL, players: 5, live: false, wide: false, maxSteps: MAX_STEPS };
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--goal' && argv[i + 1]) out.goal = argv[++i];
     else if (argv[i] === '--players' && argv[i + 1]) {
@@ -105,6 +107,7 @@ function parseArgs(argv) {
       const n = parseInt(argv[++i], 10);
       if (Number.isFinite(n) && n >= 1) out.maxSteps = Math.min(n, MAX_STEPS);
     } else if (argv[i] === '--live') out.live = true;
+    else if (argv[i] === '--wide') out.wide = true;
     else if (!out.url) out.url = argv[i];
   }
   return out;
@@ -147,7 +150,7 @@ function stamp(d = new Date()) {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // Build the player roster: cycle through the 5 characters, disambiguate repeats.
-function buildRoster(n) {
+function buildRoster(n, wide = false) {
   const roster = [];
   const counts = new Map();
   for (let i = 0; i < n; i++) {
@@ -160,10 +163,21 @@ function buildRoster(n) {
       index: i,
     });
   }
+  if (wide) {
+    // One extra player on a very wide screen (3440x1080, 32:9) for layout checks.
+    roster.push({
+      ...CHARACTERS[0],
+      id: 'wide',
+      label: 'Wide screen',
+      wide: true,
+      goalSuffix: 'You are playing on a very wide 3440x1080 monitor (32:9).',
+      index: n,
+    });
+  }
   return roster;
 }
 
-const roster = buildRoster(args.players);
+const roster = buildRoster(args.players, args.wide);
 
 const startedAt = Date.now();
 const runDir = resolve('_', 'runs', stamp());
@@ -519,13 +533,14 @@ function shapeAction(char, action, step) {
     }
   }
   if (char.breaker) {
+    const vp = viewportOf(char);
     if (action.action === 'click') {
       notes.push('odd=double-click');
     } else if (action.action === 'drag') {
       if (step % 2 === 0) {
         action = {
           ...action,
-          x2: action.x2 >= DESKTOP_VIEWPORT.width / 2 ? DESKTOP_VIEWPORT.width + 250 : -250,
+          x2: action.x2 >= vp.width / 2 ? vp.width + 250 : -250,
         };
         notes.push('odd=drag-offscreen');
       }
@@ -676,7 +691,7 @@ async function executeAction(page, action, char, cdp, step) {
       await page.waitForTimeout(300);
       await page.setViewportSize({ width: 1024, height: 640 });
       await page.waitForTimeout(300);
-      await page.setViewportSize(DESKTOP_VIEWPORT);
+      await page.setViewportSize(viewportOf(char));
       await page.waitForTimeout(200);
       odd.push('pause-resume', 'resize');
     } catch (e) {
@@ -684,6 +699,72 @@ async function executeAction(page, action, char, cdp, step) {
     }
   }
   return odd;
+}
+
+// ---------- screenshots ----------
+
+// One page must never have two screenshots queued at once: the live wall grabbed a
+// frame every 0.5 s while the step loop took its own, and under 20 players Playwright's
+// page.screenshot (which also waits for fonts) queued until it hit its 30 s timeout and
+// killed the player at step 1. Every screenshot now goes through CDP on one serialized
+// chain per page, with its own timeout and a retry; a failed shot never ends a player.
+function makeCapturer(page, cdp) {
+  let chain = Promise.resolve();
+  let pending = 0;
+  const send = async ({ format = 'png', quality, timeoutMs = 20_000 }) => {
+    const req = cdp.send('Page.captureScreenshot', {
+      format,
+      ...(format === 'jpeg' && quality ? { quality } : {}),
+      fromSurface: true,
+      captureBeyondViewport: false,
+    });
+    let timer = null;
+    try {
+      const res = await Promise.race([
+        req,
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`screenshot timeout (${timeoutMs} ms)`)), timeoutMs);
+        }),
+      ]);
+      return Buffer.from(res.data, 'base64');
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
+  return {
+    busy: () => pending > 0,
+    shot(opts = {}) {
+      pending++;
+      const run = chain.then(() => send(opts));
+      chain = run.then(
+        () => {
+          pending--;
+        },
+        () => {
+          pending--;
+        },
+      );
+      return run;
+    },
+  };
+}
+
+async function shotWithRetry(capturer, opts, { tries = 2, waitMs = 800, onFail } = {}) {
+  let lastErr = null;
+  for (let i = 0; i < tries; i++) {
+    try {
+      return await capturer.shot(opts);
+    } catch (e) {
+      lastErr = e;
+      try {
+        onFail?.(e, i + 1);
+      } catch {
+        // ignore log errors
+      }
+      if (i < tries - 1) await sleep(waitMs);
+    }
+  }
+  throw lastErr;
 }
 
 // ---------- one player ----------
@@ -697,7 +778,7 @@ async function runPlayer(browser, apiKey, char) {
   const browserLogPath = join(pdir, 'browser.log');
   const blog = (line) => appendFileSync(browserLogPath, line + '\n');
 
-  const viewport = char.phone ? PHONE_VIEWPORT : DESKTOP_VIEWPORT;
+  const viewport = viewportOf(char);
   const result = {
     id: char.id,
     character: char.label,
@@ -728,6 +809,7 @@ async function runPlayer(browser, apiKey, char) {
   let video = null;
   let page = null;
   let cdp = null;
+  let capturer = null;
   let liveTimer = null;
   let lastShotPath = null;
   const playerStart = Date.now();
@@ -745,7 +827,8 @@ async function runPlayer(browser, apiKey, char) {
     video = page.video();
     page.on('console', (m) => blog(`[console.${m.type()}] ${m.text().slice(0, 500)}`));
     page.on('pageerror', (e) => blog(`[pageerror] ${String(e).slice(0, 500)}`));
-    if (char.phone) cdp = await context.newCDPSession(page);
+    cdp = await context.newCDPSession(page);
+    capturer = makeCapturer(page, cdp);
 
     result.videoStartAt = Date.now();
     await page.goto(args.url, { waitUntil: 'load', timeout: 45_000 });
@@ -762,17 +845,13 @@ async function runPlayer(browser, apiKey, char) {
 
     if (live) {
       live.pushStatus(char.id, 'playing');
-      let frameBusy = false;
       const grab = async () => {
-        if (frameBusy || !page || page.isClosed()) return;
-        frameBusy = true;
+        if (capturer.busy() || !page || page.isClosed()) return;
         try {
-          const buf = await page.screenshot({ type: 'jpeg', quality: 55 });
+          const buf = await capturer.shot({ format: 'jpeg', quality: 50, timeoutMs: 8000 });
           live.pushFrame(char.id, buf);
         } catch {
-          // ignore frame capture errors
-        } finally {
-          frameBusy = false;
+          // ignore frame capture errors; the step loop keeps its own screenshot
         }
       };
       grab();
@@ -808,7 +887,26 @@ async function runPlayer(browser, apiKey, char) {
       const stepAt = Date.now();
       const shotName = `step-${String(step).padStart(2, '0')}.png`;
       const shotPath = join(pdir, shotName);
-      const shot = await page.screenshot({ path: shotPath, type: 'png' });
+      let shot;
+      try {
+        shot = await shotWithRetry(capturer, { format: 'png', timeoutMs: 20_000 }, {
+          tries: 2,
+          onFail: (e, n) => {
+            const msg = `player=${char.id} step=${step} screenshot_retry attempt=${n} error=${JSON.stringify(String(e).slice(0, 120))}`;
+            plog(msg);
+            logLine(msg);
+          },
+        });
+      } catch (e) {
+        const errStr = String(e).slice(0, 140);
+        const msg = `player=${char.id} step=${step} screenshot_failed error=${JSON.stringify(errStr)}`;
+        plog(msg);
+        logLine(msg);
+        result.errors.push(`step ${step}: screenshot failed: ${errStr}`);
+        await sleep(1200);
+        continue;
+      }
+      writeFileSync(shotPath, shot);
       lastShotPath = shotPath;
       result.lastScreenshot = rel(shotPath);
       const dataUrl = `data:image/png;base64,${shot.toString('base64')}`;
@@ -1220,6 +1318,7 @@ async function verifyOneProblem(browser, apiKey, group, idx) {
   let context = null;
   let page = null;
   let cdp = null;
+  let capturer = null;
   let video = null;
   let liveTimer = null;
   let lastShotPath = null;
@@ -1246,7 +1345,8 @@ async function verifyOneProblem(browser, apiKey, group, idx) {
     video = page.video();
     page.on('console', (m) => blog(`[console.${m.type()}] ${m.text().slice(0, 400)}`));
     page.on('pageerror', (e) => blog(`[pageerror] ${String(e).slice(0, 400)}`));
-    if (phoneIssue) cdp = await context.newCDPSession(page);
+    cdp = await context.newCDPSession(page);
+    capturer = makeCapturer(page, cdp);
     videoStartAt = Date.now();
     await page.goto(args.url, { waitUntil: 'load', timeout: 45_000 });
     await page.waitForTimeout(2500);
@@ -1255,9 +1355,9 @@ async function verifyOneProblem(browser, apiKey, group, idx) {
     if (live) {
       live.pushStatus(checkerId, 'playing');
       const grab = async () => {
-        if (!page || page.isClosed()) return;
+        if (capturer.busy() || !page || page.isClosed()) return;
         try {
-          live.pushFrame(checkerId, await page.screenshot({ type: 'jpeg', quality: 55 }));
+          live.pushFrame(checkerId, await capturer.shot({ format: 'jpeg', quality: 50, timeoutMs: 8000 }));
         } catch {
           // ignore
         }
@@ -1275,7 +1375,18 @@ async function verifyOneProblem(browser, apiKey, group, idx) {
       const stepAt = Date.now();
       const shotName = `step-${String(step).padStart(2, '0')}.png`;
       const shotPath = join(pdir, shotName);
-      const shot = await page.screenshot({ path: shotPath, type: 'png' });
+      let shot;
+      try {
+        shot = await shotWithRetry(capturer, { format: 'png', timeoutMs: 20_000 }, {
+          tries: 2,
+          onFail: (e, n) => plog(`checker=${checkerId} step=${step} screenshot_retry attempt=${n} error=${JSON.stringify(String(e).slice(0, 120))}`),
+        });
+      } catch (e) {
+        plog(`checker=${checkerId} step=${step} screenshot_failed error=${JSON.stringify(String(e).slice(0, 140))}`);
+        await sleep(1000);
+        continue;
+      }
+      writeFileSync(shotPath, shot);
       lastShotPath = shotPath;
       const dataUrl = `data:image/png;base64,${shot.toString('base64')}`;
       steps = step;
@@ -1696,33 +1807,54 @@ try {
     }
   }, 5000);
 
-  const settled = await Promise.allSettled(roster.map((char) => runPlayer(browser, apiKey, char)));
-  for (let i = 0; i < settled.length; i++) {
-    const s = settled[i];
-    if (s.status === 'fulfilled') {
-      playerResults.push(s.value);
-    } else {
-      errors.push(`${roster[i].id}: ${String(s.reason).slice(0, 200)}`);
-      playerResults.push({
-        id: roster[i].id,
-        character: roster[i].label,
-        viewport: roster[i].phone ? PHONE_VIEWPORT : DESKTOP_VIEWPORT,
-        finished: false,
-        gaveUp: false,
-        steps: 0,
-        stopReason: 'error: ' + String(s.reason).slice(0, 160),
-        finalNote: '',
-        problems: [],
-        errors: [String(s.reason).slice(0, 200)],
-        modelTimes: [],
-        cost: 0,
-        costShown: false,
-        tokens: 0,
-        slowestCall: null,
-        durationS: 0,
-        video: null,
-      });
+  // More than 10 players run as rounds of 10 (sequentially), so the live wall and the
+  // renderers never fight over one GPU and no player times out on a screenshot at step 1.
+  const PLAYER_ROUND_SIZE = 10;
+  const rounds = [];
+  for (let i = 0; i < roster.length; i += PLAYER_ROUND_SIZE) rounds.push(roster.slice(i, i + PLAYER_ROUND_SIZE));
+  if (rounds.length > 1) {
+    logLine(`rounds=${rounds.length} size=${PLAYER_ROUND_SIZE}`);
+    for (let r = 1; r < rounds.length; r++) {
+      for (const char of rounds[r]) {
+        live?.pushStatus(char.id, 'queued');
+        live?.pushThought(char.id, `round ${r + 1} — waiting for a screen`);
+      }
     }
+  }
+  for (let r = 0; r < rounds.length; r++) {
+    const round = rounds[r];
+    if (rounds.length > 1) {
+      logLine(`round ${r + 1}/${rounds.length} start players=${round.map((c) => c.id).join(',')}`);
+    }
+    const settled = await Promise.allSettled(round.map((char) => runPlayer(browser, apiKey, char)));
+    for (let i = 0; i < settled.length; i++) {
+      const s = settled[i];
+      if (s.status === 'fulfilled') {
+        playerResults.push(s.value);
+      } else {
+        errors.push(`${round[i].id}: ${String(s.reason).slice(0, 200)}`);
+        playerResults.push({
+          id: round[i].id,
+          character: round[i].label,
+          viewport: viewportOf(round[i]),
+          finished: false,
+          gaveUp: false,
+          steps: 0,
+          stopReason: 'error: ' + String(s.reason).slice(0, 160),
+          finalNote: '',
+          problems: [],
+          errors: [String(s.reason).slice(0, 200)],
+          modelTimes: [],
+          cost: 0,
+          costShown: false,
+          tokens: 0,
+          slowestCall: null,
+          durationS: 0,
+          video: null,
+        });
+      }
+    }
+    if (rounds.length > 1) logLine(`round ${r + 1}/${rounds.length} done`);
   }
   // keep roster order for reports
   playerResults.sort((a, b) => roster.findIndex((r) => r.id === a.id) - roster.findIndex((r) => r.id === b.id));

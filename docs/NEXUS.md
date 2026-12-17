@@ -1,6 +1,6 @@
 # How Fireworks Nexus was used
 
-Everything in this repo — the playtest scripts, the docs, the fixes — was built by **Pi** driven through **Fireworks Nexus** with the model set to **`auto`**. The Pi harness was invoked headlessly with the task prompts in `_/task-*.md` (reproduced below, word for word, no secrets). All application code is in `play.mjs` (Day 1, one player), `swarm.mjs` (Day 2–3, swarm + verification), `live.mjs` (Day 3, live wall) and `report.mjs` (Day 3, report page).
+Everything in this repo — the playtest scripts, the docs, the fixes — was built by **Pi** driven through **Fireworks Nexus** with the model set to **`auto`**. The Pi harness was invoked headlessly with the task prompts in `_/task-*.md` (reproduced below, word for word, no secrets). All application code is in `play.mjs` (Day 1, one player), `swarm.mjs` (Day 2–4, swarm + verification + serialized CDP screenshots + rounds of 10), `live.mjs` (Day 3–4, live wall) and `report.mjs` (Day 3, report page).
 
 ## The harness
 
@@ -16,9 +16,12 @@ pi -p "$(cat _/task-docs.md)"
 
 # Day 3 (verification, report, live wall, scale)
 pi -p "$(cat _/task-day3.md)"
+
+# Day 4 (time-machine bench, screenshot fix, rounds of 10, --wide)
+pi -p "$(cat _/task-day4.md)"
 ```
 
-After Day 2, `_/chain.sh` ran the swarm twice more (Topheavy and 2048) and then the docs task, all on 17 Dec 2026. Day 3 was run the same way from `_/task-day3.md`.
+After Day 2, `_/chain.sh` ran the swarm twice more (Topheavy and 2048) and then the docs task, all on 17 Dec 2026. Day 3 was run the same way from `_/task-day3.md`; Day 4 from `_/task-day4.md`.
 
 The playtest scripts themselves also call Fireworks Nexus directly. Every model call goes to the OpenAI-compatible endpoint:
 
@@ -36,8 +39,9 @@ The playtest scripts themselves also call Fireworks Nexus directly. Every model 
 | Day 1 single-player (`play.mjs`) | `auto` | `deepseek-v4p1-flash-1214-ultrafast` |
 | All Day 1–2 swarm runs, step calls and join calls (`swarm.mjs`) | `auto` | `deepseek-v4p1-flash-1214-ultrafast` |
 | Day 3 runs: step, join and verification checker calls (`swarm.mjs`) | `auto` | `deepseek-v4p1-flash-1214-ultrafast` |
+| Day 4 bench + control runs (`swarm.mjs`) | `auto` | `deepseek-v4p1-flash-1214-ultrafast` for 2,549 of 2,551 calls; **`glm-5p3-flash` for 2 step calls** (both in control run `2026-12-17_154035`) |
 
-That is the only model id present in any `_/runs/*/log.txt`, `join.log` or checker log: **1,534 calls** across the documented runs (991 on Day 1–2 + 543 on Day 3), and **1,721 calls** counting the short Day 3 smoke runs too, all returned `deepseek-v4p1-flash-1214-ultrafast` from Nexus `auto`.
+On Days 1–3 that was the only model id present in any `_/runs/*/log.txt`, `join.log` or checker log: **1,534 calls** across the documented runs (991 on Day 1–2 + 543 on Day 3), and **1,721 calls** counting the short Day 3 smoke runs too, all returned `deepseek-v4p1-flash-1214-ultrafast` from Nexus `auto`. On Day 4 Nexus `auto` returned `glm-5p3-flash` for 2 of the 2,551 calls (both step calls in the control run: `keyboard-only` step 6 and `first-timer-2` step 31); every other Day 4 call returned `deepseek-v4p1-flash-1214-ultrafast`. Counting the Day 3 and Day 4 smoke runs too: **4,274 calls**.
 
 ## Cost and tokens per run
 
@@ -55,9 +59,17 @@ Every call logs its own `model_ms`, token counts and the cost reported by the AP
 | `2026-12-17_144036` | `swarm` | Topheavy, 10 players, `--live` | 232 | 356,627 | $0.204487 | 280 s | 5,413 ms | 17,936 ms |
 | `2026-12-17_144540` | `swarm` | Topheavy, 20 players, `--live` | 95 | 137,629 | $0.069089 | 470 s | 7,701 ms | 15,172 ms |
 | `2026-12-17_145358` | `swarm` | Tablecloth, 10 players, `--live` | 216 | 285,507 | $0.118438 | 459 s | 5,675 ms | 27,661 ms |
-| **Documented total** | | | **1,534** | **2,172,965** | **$1.282386** | | | |
+| `2026-12-17_151138` | `swarm` | Topheavy `d5c6dcd^` bench, 10 players | 331 | 459,439 | $0.220229 | 312 s | 2,539 ms | 49,279 ms |
+| `2026-12-17_151652` | `swarm` | Topheavy `9c56127^` bench, 10 players | 284 | 386,866 | $0.185201 | 360 s | 4,862 ms | 36,514 ms |
+| `2026-12-17_152254` | `swarm` | Topheavy `4bfe9a8^` bench, 9 + 1 wide | 344 | 487,628 | $0.231610 | 234 s | 1,979 ms | 7,876 ms |
+| `2026-12-17_152650` | `swarm` | Topheavy `0dc824b^` bench, 10 players | 340 | 473,341 | $0.230115 | 235 s | 2,468 ms | 11,482 ms |
+| `2026-12-17_153046` | `swarm` | Topheavy `9291fee^` bench, 10 players | 200 | 266,512 | $0.125805 | 409 s | 7,093 ms | 18,534 ms |
+| `2026-12-17_154035` | `swarm` | Topheavy control (live), 10 players, `--live` | 357 | 522,608 | $0.265185 | 246 s | 2,841 ms | 6,601 ms |
+| `2026-12-17_154617` | `swarm` | Topheavy control (live), 20 players, `--live`, 2 rounds of 10 | 695 | 1,064,013 | $0.587740 | 605 s | 3,508 ms | 10,173 ms |
+| **Documented total** | | | **4,085** | **5,833,372** | **$3.128271** | | | |
 | Day 3 smoke runs (6 short runs) | `swarm` | Topheavy / Tablecloth, 2–5 players | 187 | 285,803 | $0.120100 | | | |
-| **All runs total** | | | **1,721** | **2,458,768** | **$1.402486** | | | |
+| Day 4 smoke run (1 player, 2 steps) | `swarm` | Topheavy `d5c6dcd^` bench | 2 | 2,429 | $0.001115 | 17 s | 2,346 ms | 3,225 ms |
+| **All runs total** | | | **4,274** | **6,121,604** | **$3.249486** | | | |
 
 A five-player swarm run costs about **$0.10–$0.21** and takes **2.5–4.8 minutes** of wall clock. A ten-player run costs about **$0.12–$0.20**; the 20-player scale run cost **$0.07** because network retries and the 4-minute limit kept the step count low (95 steps). Verification checkers add about **$0.01–$0.04** per run (19 checker calls in the Tablecloth run). The join call itself is cheap: 425–4,562 tokens and $0.000250–$0.005060 across the six Day 2 runs.
 
@@ -83,6 +95,13 @@ Day 3 speed and retries (all logged in `result.md` and `problems.json`):
 | `2026-12-17_144036` | 10 | 5,413 ms | 17,936 ms | 19.9% (47/236) | 4 / 0 | 43 / 4 | 4,369 MB |
 | `2026-12-17_144540` | 20 | 7,701 ms | 15,172 ms | 49.5% (47/95) | 5 / 0 | 42 / 0 | 5,883 MB |
 | `2026-12-17_145358` | 10 | 5,675 ms | 27,661 ms | 21.3% (49/230) | 1 / 1 | 48 / 13 | 3,743 MB |
+| `2026-12-17_151138` (bench `d5c6dcd^`) | 10 | 2,539 ms | 49,279 ms | 15.5% (52/335) | 0 / 1 | 52 / 3 | 4,056 MB |
+| `2026-12-17_151652` (bench `9c56127^`) | 10 | 4,862 ms | 36,514 ms | 14.8% (43/291) | 0 / 0 | 43 / 7 | 4,319 MB |
+| `2026-12-17_152254` (bench `4bfe9a8^`) | 10 | 1,979 ms | 7,876 ms | 2.6% (9/344) | 3 / 0 | 6 / 0 | 4,010 MB |
+| `2026-12-17_152650` (bench `0dc824b^`) | 10 | 2,468 ms | 11,482 ms | 3.5% (12/340) | 1 / 0 | 11 / 0 | 4,451 MB |
+| `2026-12-17_153046` (bench `9291fee^`) | 10 | 7,093 ms | 18,534 ms | 13.2% (27/204) | 2 / 1 | 25 / 3 | 3,583 MB |
+| `2026-12-17_154035` (control 10p `--live`) | 10 | 2,841 ms | 6,601 ms | 7.2% (26/360) | 8 / 1 | 18 / 2 | 4,275 MB |
+| `2026-12-17_154617` (control 20p `--live`, 2 rounds of 10) | 20 | 3,508 ms | 10,173 ms | 8.3% (58/700) | 26 / 2 | 32 / 3 | 5,325 MB |
 
 Failures handled by the scripts:
 
@@ -145,6 +164,29 @@ Lessons from day 2 (fix these first):
 7. Update docs/BUILD-LOG.md (Day 3 with numbers and one picture), README results table, docs/NEXUS.md, HANDOFF.md. Commit and push.
 
 Rules as before: pnpm, --mute-audio, close all browsers in finally, no sound, the key read only at run time and never printed or written, never commit `_/`. Stop every process you started. End with a 5-line summary.
+```
+
+### Day 4 — `_/task-day4.md`
+
+```text
+Read HANDOFF.md, README.md, docs/BUILD-LOG.md, the newest runs in `_/runs/`. Day 4, budget 100 minutes. Goal: prove that Playtest Swarm finds REAL bugs: the "time machine" bench.
+
+Idea: our own sled game Top Heavy had bugs that we found and fixed by hand. Rebuild the game from just BEFORE each fix, let the swarm play it, and count how many of those real bugs it finds. Honest numbers either way.
+
+1. Fix first: in the 20-player live run many players show "stopped · 1" (they stopped after 1 step). Find why (screenshot timeouts? the round limit?) and fix it; run 20 players as two rounds of 10 if needed. The live wall should not show a dead tile.
+2. Bench source (read only, never change that repo, never commit its code here): the Top Heavy repo is at /Users/xar/work-stuff/portal-studio/top-heavy. Export each old version with `git -C <repo> archive <sha> | tar -x -C _/bench/<name>` (no worktree, no checkout in that repo). Build and serve each one locally (read its package.json; pnpm; a static server on localhost only).
+   Bugs (the version to test is the PARENT of each fix commit: `<sha>^`):
+   - d5c6dcd^ : a plain click or tap on Play sometimes did not start the run (the button "breathed" and moved out from under the finger).
+   - 9c56127^ : after Retry or Next, the parcels lost their skins and became plain boxes from the 2nd ride on.
+   - 4bfe9a8^ : the Move cue sat under the screen edge at very wide screens (32:9). Test one player at 3440x1080.
+   - 0dc824b^ : an unfair brake tipped a tall stack forward (brake losses).
+   - 9291fee^ : the Play click steered the sled (a click on Play also counted as a steer).
+   If a version does not build in 10 minutes, skip it and say why.
+3. For each version: `pnpm swarm http://localhost:<port> --players 10` with a neutral goal (never tell the players what the bug is). Then the checker verifies. Record: found and confirmed? which player? how many steps? clip.
+4. Also run the CURRENT live game (https://topheavy.mulualem.com) the same way as the control: the fixed bugs should be gone.
+5. Write `docs/BENCH.md`: a table (bug, fixed in commit, found by the swarm?, confirmed?, by which character, steps, cost, clip link) and a one-line total ("found X of N real bugs that we had fixed by hand"). Put the best confirmed clip as a GIF in `docs/media/` and at the top of README under the pitch. Update BUILD-LOG (Day 4), NEXUS.md, HANDOFF.md. Commit and push.
+
+Rules: pnpm only; --mute-audio; close every browser and every local server in finally; no sound; the key only at run time, never printed or written; never commit `_/`; never modify the Top Heavy repo. Stop every process you started. End with a 5-line summary.
 ```
 
 ### Docs pass — `_/task-docs.md`
