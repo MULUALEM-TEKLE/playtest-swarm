@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "play": "node play.mjs"
+    "play": "node play.mjs",
+    "swarm": "node swarm.mjs"
   },
   "dependencies": {
     "playwright": "^1.66.0"
