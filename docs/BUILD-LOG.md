@@ -206,3 +206,42 @@ The Day 3 smoke runs (not in the table above): 6 short runs at 2–5 players and
 ![Day 5 bench: the one real bug found — parcel skins after Retry on the 9c56127^ build (ride 1 top, ride 2 bottom)](media/bench-parcels.png)
 
 *`docs/media/bench-parcels.png` — the checker's re-run of ride 1 (top) and ride 2 (bottom) on `9c56127^`; the same-twice oracle found the plain brown boxes, six players raised the note, and the checker confirmed it.*
+
+---
+
+## Day 6 — 18 Dec 2026, 01:15–02:10 EAT — in-play fit probe, judges page, demo script, submission numbers
+
+**Tried:** make the entry judge-ready with honest numbers and a clear story. One code change (an in-play fit probe) and two re-runs, then the judge page, the demo script, the submission numbers and the docs.
+
+**In-play fit probe (`swarm.mjs`).** The Day 5 edge probe only loaded the page at six shapes before play. Day 6 adds a general probe that runs **during play**: for each player whose viewport is a wide (≥2560 px) or narrow (≤430 px) shape — the phone player at 390×844 and the `--wide` player at 3440×1080 — at its **3rd, 10th and 20th step** it runs the same DOM scan (visible text/controls cut off or outside the viewport) on the live page and asks the model whether any cue, text or button is cut off at the edges of that step's screenshot. A cut-off item seen at **two** probe steps becomes an `oracle:fit` note carrying the step, the shape and the actions before it; the checker replays those recorded actions and re-runs the DOM scan + model check. Nothing names a game or a bug. New oracle stats (`in_play_fit_probes`, `in_play_fit_notes`) go to `result.md` and `problems.json`.
+
+**Smoke runs that proved the probe (in `_/runs/`):**
+
+| Run | What | Calls | Cost | What it proved |
+|---|---|---|---|---|
+| `2026-12-18_011609` | move-cue build, 1 + 1 wide, 12 steps | 35 | $0.035648 | Probe ran at steps 3 and 10 at 3440×1080; 0 items because the wide player steered at step 2 (the Move cue disappears after any steering input) |
+| `2026-12-18_011814` | toy local page, 3 players, 11 steps | 43 | $0.031739 | The phone player's tap missed the toy control, so the cue never appeared; 0 notes |
+| `2026-12-18_011933` | toy local page with a cue clipped at the bottom edge at 390×844 | 41 | $0.034997 | Probes at steps 3 and 10 both saw the clipped div; the note fired at step 10 ("seen at steps 3 and 10") and the checker replayed 9 actions and confirmed it was still cut off |
+
+**Day 6 re-runs (only the move-cue row and the live control, as asked):**
+
+| Run | Build | Finished | Found / confirmed | In-play fit probes / notes | Steps | Calls | Cost | Time | What happened |
+|---|---|---|---|---|---|---|---|---|---|
+| `2026-12-18_012104` | `4bfe9a8^` (`move-cue`, 9 + 1 wide) | 4/10 | 3 / 2 (1 not reproduced) | 8 / **0** | 305 | 356 | $0.370828 | 312 s | Confirmed: "Steering still clips rocks and drops crates" (5 players), "Pause keys P/Escape do not pause" (breaker). Not reproduced: "Steering inputs do not move the sled". **None is the Move cue.** At step 10 the wide player (right after Retry at step 9) had the clipped Move cue on screen and the probe found 4 DOM cut-off items + 1 model cut-off item — but at steps 3 and 20 the cue was hidden (steering hides it), so it was seen once and the seen-twice rule raised no note |
+| `2026-12-18_012626` | control: live game, 10 players `--live` | 3/10 | 3 / 0 (3 not reproduced) | 6 / **0** | 329 | 368 | $0.367851 | 432 s | All 3 notes not reproduced: "Sled steering input doesn't move sled sideways" (checker hit step/time limit), "Parcel stacking drag/drop releases don't register" (checker stacked 8/8), "Dialog button colors differ across replays" (same-twice note; re-run objects look the same) |
+
+**Total: bench score unchanged — 1 of 5 real bugs (1 confirmed), up from 0 of 5 on Day 4.** Day 6 cost $0.738679 (724 calls, 634 steps, 744 s) for the two runs, plus $0.102384 (119 calls) for the three smoke runs. Model ids: every logged step/oracle call in both runs returned `deepseek-v4p1-flash-1214-ultrafast`.
+
+**What failed / what we learned:**
+
+- **The seen-twice rule is honest but conservative here.** The in-play probe did find the clipped Move cue on the wide player at step 10 (4 DOM items + 1 model item, right after Retry), but the cue only exists until the player first steers, so steps 3 and 20 saw nothing and no note was raised. We kept the rule as specified and report the miss; noting an item on first sight would have caught it.
+- **The control got quieter.** Day 5's control raised 4 notes and 1 false confirmation; Day 6's raised 3 notes and 0 confirmed. The bench score is unchanged.
+- **No process left behind.** Both runs and all smokes ran foreground, one browser at a time; every localhost server and browser was closed in `finally`/trap.
+
+**Docs delivered:** `docs/index.html` (static judges page: one-line pitch, hero live wall, bench table Day 4/5/6, cost per run and per player, speed in calls/s and wall time, plain-SVG how-it-works diagram, links to BENCH.md, BUILD-LOG.md, NEXUS.md and a run report; no external fonts or scripts — checked in headless Chromium from `file://`, all three images load), `docs/DEMO-SCRIPT.md` (2-minute shot list with times and spoken lines, including the Fireworks Nexus line), `docs/SUBMISSION.md` (form description, what is new, Nexus/models, cost and calls, solo team, link placeholders), README top (best honest number + judge page link), NEXUS.md (Day 6 numbers and prompt).
+
+**Cost to date:** documented runs (25 runs): 6,486 calls, 11,689,077 tokens, $5.529476. All runs in `_/runs/` (45 runs, including smokes, superseded, interrupted and aborted): 7,577 calls, 14,092,496 tokens, $6.544460.
+
+![Day 6: the Move cue is still missed — the wide player's step-10 probe (after Retry) found the clipped cue once, but not twice](media/bench-movecue.gif)
+
+*`docs/media/bench-movecue.gif` — the Move cue under the screen edge at 3440×1080 on `4bfe9a8^` (top) vs the fix `4bfe9a8` (bottom). Day 6's in-play fit probe ran 8 times on this build and raised 0 notes: it saw the clipped cue at step 10 only.*

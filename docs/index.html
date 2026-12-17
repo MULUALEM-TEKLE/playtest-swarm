@@ -1,0 +1,296 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Playtest Swarm — judges page</title>
+<style>
+  :root { --ink:#14181f; --muted:#5a6472; --line:#dfe4ea; --bg:#ffffff; --soft:#f5f7fa; --accent:#c2410c; --good:#15803d; --warn:#b45309; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  main { max-width: 1020px; margin: 0 auto; padding: 28px 20px 64px; }
+  h1 { font-size: 34px; line-height:1.15; margin: 0 0 6px; letter-spacing:-0.01em; }
+  h2 { font-size: 22px; margin: 40px 0 10px; letter-spacing:-0.01em; }
+  h3 { font-size: 17px; margin: 24px 0 6px; }
+  p { margin: 8px 0; }
+  .pitch { font-size: 20px; margin: 4px 0 14px; }
+  .muted { color: var(--muted); }
+  .hero { width:100%; height:auto; border-radius: 10px; border: 1px solid var(--line); display:block; }
+  .cap { font-size: 13px; color: var(--muted); margin-top: 6px; }
+  .big { display:flex; gap:14px; flex-wrap:wrap; margin: 18px 0 6px; }
+  .stat { flex:1 1 190px; background: var(--soft); border:1px solid var(--line); border-radius:10px; padding:12px 14px; }
+  .stat b { display:block; font-size:26px; line-height:1.15; }
+  .stat span { font-size: 13px; color: var(--muted); }
+  table { border-collapse: collapse; width:100%; margin: 10px 0 6px; font-size: 14px; }
+  th, td { text-align:left; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { background: var(--soft); font-size: 12.5px; text-transform: uppercase; letter-spacing: .03em; color: var(--muted); }
+  td.num, th.num { text-align: right; white-space: nowrap; }
+  .yes { color: var(--good); font-weight: 700; }
+  .no { color: var(--muted); }
+  .warn { color: var(--warn); font-weight: 600; }
+  .tag { display:inline-block; font-size:12px; padding:1px 7px; border-radius:999px; background:var(--soft); border:1px solid var(--line); color:var(--muted); }
+  .cols { display:flex; gap:18px; flex-wrap:wrap; }
+  .cols > div { flex: 1 1 300px; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13.5px; background: var(--soft); padding: 1px 4px; border-radius: 4px; }
+  a { color: #1d4ed8; }
+  .links { display:flex; gap:10px; flex-wrap:wrap; margin-top: 10px; }
+  .links a { display:inline-block; padding: 8px 12px; border:1px solid var(--line); border-radius: 8px; background: var(--soft); text-decoration:none; font-weight:600; font-size:14px; }
+  figure { margin: 14px 0 0; }
+  figure img { max-width:100%; height:auto; border-radius:10px; border:1px solid var(--line); display:block; }
+  .diagram { width:100%; height:auto; margin-top: 8px; border:1px solid var(--line); border-radius:10px; background:#fff; }
+  footer { margin-top: 48px; padding-top: 14px; border-top: 1px solid var(--line); font-size: 13px; color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+
+  <h1>Playtest Swarm</h1>
+  <p class="pitch"><strong>Paste a web game link. 20 AI players play it at once and tell you where real players get stuck, what breaks and what they did not understand — with a clip per problem, and every problem re-tested by a fresh checker.</strong></p>
+  <p class="muted">Fireworks Ultra-fast Buildathon · Indie track · solo · built entirely through Fireworks Nexus on 17–18 December 2026.</p>
+
+  <img class="hero" src="media/live.png" alt="Live wall: 20 AI players playing the sled game Topheavy at once, each tile showing that player's screen, character, last thought and step">
+  <p class="cap">The live wall (<code>pnpm swarm &lt;url&gt; --live</code>): every player's screen every 0.5 s, its last thought in one line, a red flash when a tile notes a problem. 20 players on our sled game Topheavy, 1920×1080.</p>
+
+  <div class="big">
+    <div class="stat"><b>1 of 5</b><span>real hand-fixed bugs found on the time-machine bench (Day 5, confirmed by a fresh checker). Day 4: 0 of 5. Day 6: unchanged.</span></div>
+    <div class="stat"><b>$0.024</b><span>average cost per AI player across all 25 documented runs (API-reported).</span></div>
+    <div class="stat"><b>0.72</b><span>model calls per second across all documented runs (6,486 calls in 8,997 s wall clock).</span></div>
+    <div class="stat"><b>3.6 min</b><span>average wall time for a full run of 5–10 parallel players, oracles and checker verification included.</span></div>
+  </div>
+
+  <h2>The honest result: a time-machine bench</h2>
+  <p>We rebuilt our own sled game <em>Top Heavy</em> from just before five bugs we had fixed by hand (<code>&lt;fix&gt;^</code>, exported read-only with <code>git archive</code>), let the normal 10-player swarm play each old build with a neutral goal, and checked every note with a fresh checker. A bug counts only if the swarm reports it <em>and</em> a fresh checker reproduces it.</p>
+  <p><strong>Day 4: 0 of 5. Day 5: 1 of 5 (1 confirmed) — the parcel skins that vanish after Retry, caught by a general same-twice oracle. Day 6: 1 of 5 (unchanged) — an in-play fit probe was added and only the move-cue row and the live control were re-run.</strong> The other four are still missed, and the false notes are reported too.</p>
+
+  <table>
+    <thead>
+      <tr>
+        <th>Real bug (found by hand)</th>
+        <th>Day 4<br>found / confirmed</th>
+        <th>Day 5<br>found / confirmed</th>
+        <th>Day 6<br>found / confirmed</th>
+        <th>Day 6 note</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>1. A plain click on Play sometimes did not start the run</td>
+        <td class="no">0 / 0</td>
+        <td class="no">0 / 0</td>
+        <td class="no">not re-run</td>
+        <td class="muted">Day 5: 5 notes, 0 confirmed</td>
+      </tr>
+      <tr>
+        <td>2. Parcels lose their skins after Retry / Next</td>
+        <td class="no">0 / 0</td>
+        <td class="yes">1 / 1</td>
+        <td class="no">not re-run</td>
+        <td class="muted">Same-twice oracle; 6 players noted it, checker re-ran both plays</td>
+      </tr>
+      <tr>
+        <td>3. Move cue under the screen edge at 32:9 (3440×1080)</td>
+        <td class="no">0 / 0</td>
+        <td class="no">0 / 0</td>
+        <td class="no">0 / 0</td>
+        <td class="muted">3 notes, 2 confirmed — neither is this bug. 8 in-play fit probes, 0 notes: the clipped cue was seen at step 10 only (after a Retry), and the rule needs it twice</td>
+      </tr>
+      <tr>
+        <td>4. Unfair brake tipped a tall stack</td>
+        <td class="no">0 / 0</td>
+        <td class="no">0 / 0</td>
+        <td class="no">not re-run</td>
+        <td class="muted">Day 5: 1 confirmed note was "Escape does not pause", not this bug</td>
+      </tr>
+      <tr>
+        <td>5. Play click also steered the sled</td>
+        <td class="no">0 / 0</td>
+        <td class="no">0 / 0</td>
+        <td class="no">not re-run</td>
+        <td class="muted">Day 5: 1 confirmed note was "Escape does not pause", not this bug</td>
+      </tr>
+      <tr>
+        <td>Control: the current live game (fixed bugs should be gone)</td>
+        <td class="no">0 notes</td>
+        <td class="warn">4 notes / 1 false confirmed</td>
+        <td class="no">3 notes / 0 confirmed</td>
+        <td class="muted">Day 6: all 3 notes not reproduced; 6 in-play fit probes, 0 notes</td>
+      </tr>
+      <tr>
+        <td><strong>Total real bugs found</strong></td>
+        <td><strong>0 of 5</strong></td>
+        <td><strong>1 of 5 (1 confirmed)</strong></td>
+        <td><strong>1 of 5 (unchanged)</strong></td>
+        <td class="muted">Day 6 re-ran 2 rows only: move-cue and live control</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <figure>
+    <img src="media/bench-parcels.png" alt="The found bug: ride 1 (top) has textured parcels with labels; ride 2 (bottom) has plain brown boxes">
+    <p class="cap"><strong>The one real bug it found (Day 5, <code>9c56127^</code>).</strong> The same-twice oracle compared play 1 (top) with play 2 after Retry (bottom); six players raised the note, and a fresh checker replayed both rides and confirmed the plain brown boxes.</p>
+  </figure>
+
+  <figure>
+    <img src="media/bench-movecue.gif" alt="Top: the buggy build at 3440x1080 with no Move cue inside the screen; bottom: the fix commit keeps the Move cue inside the safe area">
+    <p class="cap"><strong>Still missed (Day 4–6):</strong> the Move cue under the screen edge at 3440×1080 (<code>4bfe9a8^</code> top, fix <code>4bfe9a8</code> bottom). The cue only exists until the player first steers, so the page-load fit probe cannot see it, and the Day 6 in-play probe saw it at one step only (step 10, right after Retry).</p>
+  </figure>
+
+  <h2>Cost and speed</h2>
+  <div class="cols">
+    <div>
+      <h3>Cost per run and per player (API-reported)</h3>
+      <table>
+        <thead><tr><th>What</th><th class="num">Cost</th><th class="num">Per player</th></tr></thead>
+        <tbody>
+          <tr><td>1 player (Day 1, Tablecloth table 1, 4 steps)</td><td class="num">$0.002550</td><td class="num">$0.0026</td></tr>
+          <tr><td>5 players, one game (Day 2, 6 runs)</td><td class="num">$0.097–$0.208</td><td class="num">$0.019–$0.042</td></tr>
+          <tr><td>10 players, live wall + oracles (Day 3–6)</td><td class="num">$0.118–$0.371</td><td class="num">$0.012–$0.037</td></tr>
+          <tr><td>Day 5 bench: 5 old builds, 50 player-runs</td><td class="num">$1.465361</td><td class="num">$0.029</td></tr>
+          <tr><td>Day 5 bench + live control (60 player-runs)</td><td class="num">$1.662526</td><td class="num">$0.028</td></tr>
+          <tr><td>Day 6: move-cue + live control (20 player-runs)</td><td class="num">$0.738679</td><td class="num">$0.037</td></tr>
+          <tr><td><strong>All 25 documented runs (231 player-runs)</strong></td><td class="num"><strong>$5.529476</strong></td><td class="num"><strong>$0.0239</strong></td></tr>
+          <tr><td>All runs incl. smokes &amp; superseded (7,577 calls)</td><td class="num">$6.544460</td><td class="num">—</td></tr>
+        </tbody>
+      </table>
+      <p class="cap">Each model call logs the cost and token count the API reports. A 10-player run costs about the same as a coffee; verification checkers add $0.01–$0.04.</p>
+    </div>
+    <div>
+      <h3>Speed</h3>
+      <table>
+        <thead><tr><th>Run set</th><th class="num">Calls</th><th class="num">Wall time</th><th class="num">Calls / s</th></tr></thead>
+        <tbody>
+          <tr><td>Day 2, 5 players × 6 runs</td><td class="num">987</td><td class="num">1,299 s</td><td class="num">0.76</td></tr>
+          <tr><td>Day 3, 10 / 20 / 10 players</td><td class="num">543</td><td class="num">1,209 s</td><td class="num">0.45</td></tr>
+          <tr><td>Day 4, bench + control × 7 runs</td><td class="num">2,551</td><td class="num">2,401 s</td><td class="num">1.06</td></tr>
+          <tr><td>Day 5, bench + control × 6 runs</td><td class="num">1,677</td><td class="num">3,320 s</td><td class="num">0.51</td></tr>
+          <tr><td>Day 6, move-cue (10 players)</td><td class="num">356</td><td class="num">312 s</td><td class="num">1.14</td></tr>
+          <tr><td>Day 6, live control (10 players)</td><td class="num">368</td><td class="num">432 s</td><td class="num">0.85</td></tr>
+          <tr><td><strong>All 25 documented runs</strong></td><td class="num"><strong>6,486</strong></td><td class="num"><strong>8,997 s</strong></td><td class="num"><strong>0.72</strong></td></tr>
+        </tbody>
+      </table>
+      <p class="cap">Up to N model calls are in flight at once, so 10 players × ~30 steps finish in 5–7 minutes. Average model call: 1.75 s (Day 6 move-cue), 2.96 s (Day 6 control); slowest ever 49.3 s under a network retry. 20 players run as two rounds of 10 in 10 minutes. Calls/s counts every model call (step, oracle, join, checker) over the run's wall clock.</p>
+    </div>
+  </div>
+
+  <h2>How it works</h2>
+  <svg class="diagram" viewBox="0 0 980 330" role="img" aria-label="Flow diagram: game link to characters, screenshot, Nexus Auto model, action loop, problem notes, join call, fresh checker, report; plus live wall and oracles">
+    <defs>
+      <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M 0 0 L 10 5 L 0 10 z" fill="#5a6472"/>
+      </marker>
+      <style>
+        .b { fill:#f5f7fa; stroke:#c9d2dc; stroke-width:1.5; rx:8; }
+        .b2 { fill:#fff7ed; stroke:#fdba74; stroke-width:1.5; rx:8; }
+        .b3 { fill:#f0fdf4; stroke:#86efac; stroke-width:1.5; rx:8; }
+        .t { font: 600 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; fill:#14181f; }
+        .s { font: 11.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; fill:#5a6472; }
+        .s2 { font: 10.5px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; fill:#5a6472; }
+        .a { stroke:#5a6472; stroke-width:1.6; fill:none; marker-end:url(#arr); }
+        .ad { stroke:#94a3b8; stroke-width:1.4; fill:none; stroke-dasharray:5 4; marker-end:url(#arr); }
+      </style>
+    </defs>
+
+    <!-- Row 1: link -> characters -> see/think/act loop -> notes -->
+    <rect class="b" x="16" y="30" width="120" height="62"/>
+    <text class="t" x="76" y="57" text-anchor="middle">Game link</text>
+    <text class="s" x="76" y="75" text-anchor="middle">paste any URL</text>
+
+    <rect class="b" x="172" y="18" width="176" height="86"/>
+    <text class="t" x="260" y="38" text-anchor="middle">N AI characters</text>
+    <text class="s" x="260" y="56" text-anchor="middle">first-timer · impatient</text>
+    <text class="s" x="260" y="71" text-anchor="middle">phone · keyboard-only</text>
+    <text class="s" x="260" y="86" text-anchor="middle">breaker · wide (--wide)</text>
+
+    <rect class="b2" x="386" y="30" width="150" height="62"/>
+    <text class="t" x="461" y="57" text-anchor="middle">Screenshot</text>
+    <text class="s" x="461" y="75" text-anchor="middle">serialized CDP shot</text>
+
+    <rect class="b2" x="572" y="18" width="176" height="86"/>
+    <text class="t" x="660" y="38" text-anchor="middle">Fireworks Nexus Auto</text>
+    <text class="s" x="660" y="56" text-anchor="middle">one JSON action per step</text>
+    <text class="s" x="660" y="71" text-anchor="middle">expect · check · problem</text>
+    <text class="s" x="660" y="86" text-anchor="middle">cost + tokens on every call</text>
+
+    <rect class="b" x="786" y="30" width="176" height="62"/>
+    <text class="t" x="874" y="55" text-anchor="middle">Act on the page</text>
+    <text class="s" x="874" y="73" text-anchor="middle">click · drag · key · wait</text>
+
+    <!-- loop arrow back from act to screenshot -->
+    <path class="a" d="M 874 92 C 874 128, 461 128, 461 96"/>
+    <text class="s" x="668" y="122" text-anchor="middle">repeat until done · 40 steps · 4 minutes</text>
+
+    <!-- arrows row 1 -->
+    <path class="a" d="M 136 61 L 168 61"/>
+    <path class="a" d="M 348 61 L 382 61"/>
+    <path class="a" d="M 536 61 L 568 61"/>
+    <path class="a" d="M 748 61 L 782 61"/>
+
+    <!-- Row 2: notes -> join -> checker -> report -->
+    <path class="a" d="M 660 104 L 660 150"/>
+    <rect class="b2" x="572" y="154" width="176" height="72"/>
+    <text class="t" x="660" y="174" text-anchor="middle">Problem notes + oracles</text>
+    <text class="s" x="660" y="191" text-anchor="middle">model notes · expect-check</text>
+    <text class="s" x="660" y="206" text-anchor="middle">dead input · double effect</text>
+    <text class="s" x="660" y="221" text-anchor="middle">fit · same twice · console</text>
+
+    <rect class="b" x="386" y="154" width="150" height="72"/>
+    <text class="t" x="461" y="174" text-anchor="middle">Join call</text>
+    <text class="s" x="461" y="191" text-anchor="middle">groups the same problem</text>
+    <text class="s" x="461" y="206" text-anchor="middle">across players</text>
+    <text class="s" x="461" y="221" text-anchor="middle">text only</text>
+
+    <rect class="b3" x="172" y="154" width="176" height="72"/>
+    <text class="t" x="260" y="174" text-anchor="middle">Fresh checker player</text>
+    <text class="s" x="260" y="191" text-anchor="middle">repeats the steps or re-runs</text>
+    <text class="s" x="260" y="206" text-anchor="middle">the oracle probe</text>
+    <text class="s2" x="260" y="221" text-anchor="middle">confirmed · not reproduced · tester error</text>
+
+    <rect class="b3" x="16" y="154" width="120" height="72"/>
+    <text class="t" x="76" y="174" text-anchor="middle">Report</text>
+    <text class="s" x="76" y="191" text-anchor="middle">report.html</text>
+    <text class="s" x="76" y="206" text-anchor="middle">problems.json</text>
+    <text class="s" x="76" y="221" text-anchor="middle">top 5 confirmed</text>
+
+    <path class="a" d="M 572 190 L 540 190"/>
+    <path class="a" d="M 386 190 L 352 190"/>
+    <path class="a" d="M 172 190 L 140 190"/>
+
+    <!-- Live wall dashed branch -->
+    <rect class="b" x="786" y="154" width="176" height="72"/>
+    <text class="t" x="874" y="174" text-anchor="middle">Live wall (--live)</text>
+    <text class="s" x="874" y="191" text-anchor="middle">0.5 s frames per player</text>
+    <text class="s" x="874" y="206" text-anchor="middle">last thought in one line</text>
+    <text class="s" x="874" y="221" text-anchor="middle">red flash on a problem</text>
+    <path class="ad" d="M 874 96 L 874 150"/>
+
+    <!-- Footer strip: rules -->
+    <rect class="b" x="16" y="266" width="946" height="46"/>
+    <text class="s" x="489" y="286" text-anchor="middle">One Chromium · one context per player · every browser muted (--mute-audio) · screenshots serialized per page · more than 10 players run in rounds of 10</text>
+    <text class="s" x="489" y="302" text-anchor="middle">The API key is read at run time from the macOS Keychain in a child process; it is never printed, logged or written to the repo.</text>
+  </svg>
+
+  <h2>What is real and what is not</h2>
+  <ul>
+    <li><strong>Real runs, real numbers.</strong> Every number on this page comes from a run's <code>result.md</code> and <code>problems.json</code>; raw runs live in the gitignored <code>_/runs/</code> and only chosen screenshots/GIFs are committed.</li>
+    <li><strong>AI players, AI checkers.</strong> The testers and the checkers are models looking at screenshots; "confirmed" means a second AI player reproduced it in a fresh context, not a human review. Watch the clip before filing.</li>
+    <li><strong>Honest misses.</strong> The bench found 1 of 5 hand-fixed bugs (1 confirmed) on Day 5; Day 4 found 0; Day 6 did not change the score. The expect oracle is noisy, the control run raised false notes on Day 5, and the false ones are counted, not hidden.</li>
+    <li><strong>Games tested:</strong> our own Tablecloth Trick and Top Heavy on <code>mulualem.com</code>, a Day 2 extra on public <code>play2048.co</code> (dropped after Day 2 because it shows ads), and five read-only <code>git archive</code> exports of our own Top Heavy repo for the bench. No client games, no logins.</li>
+    <li><strong>Built before the event: nothing.</strong> The repo's first commit is 17 Dec 2026, 13:50 EAT. All code and docs were written by Pi through Fireworks Nexus Auto (open models only); the prompts are recorded in <a href="NEXUS.md">NEXUS.md</a>.</li>
+  </ul>
+
+  <h2>Read more</h2>
+  <div class="links">
+    <a href="BENCH.md">Bench: Day 4, 5, 6 — method, evidence, false notes</a>
+    <a href="BUILD-LOG.md">Build log: day by day, what failed</a>
+    <a href="NEXUS.md">How Fireworks Nexus was used (prompts, model ids, cost)</a>
+    <a href="runs/topheavy.md">One run report: Top Heavy, 5 players</a>
+    <a href="DEMO-SCRIPT.md">2-minute demo video script</a>
+  </div>
+
+  <footer>
+    Playtest Swarm · Fireworks Ultra-fast Buildathon, Indie track · solo · built 17–18 Dec 2026 · Played by AI players on Fireworks Nexus Auto (open models).
+  </footer>
+
+</main>
+</body>
+</html>

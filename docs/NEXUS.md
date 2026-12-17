@@ -1,6 +1,6 @@
 # How Fireworks Nexus was used
 
-Everything in this repo — the playtest scripts, the docs, the fixes — was built by **Pi** driven through **Fireworks Nexus** with the model set to **`auto`**. The Pi harness was invoked headlessly with the task prompts in `_/task-*.md` (reproduced below, word for word, no secrets). All application code is in `play.mjs` (Day 1, one player), `swarm.mjs` (Day 2–5, swarm + verification + serialized CDP screenshots + rounds of 10 + general oracles and probe re-runs), `live.mjs` (Day 3–4, live wall) and `report.mjs` (Day 3, report page).
+Everything in this repo — the playtest scripts, the docs, the fixes — was built by **Pi** driven through **Fireworks Nexus** with the model set to **`auto`**. The Pi harness was invoked headlessly with the task prompts in `_/task-*.md` (reproduced below, word for word, no secrets). All application code is in `play.mjs` (Day 1, one player), `swarm.mjs` (Day 2–6, swarm + verification + serialized CDP screenshots + rounds of 10 + general oracles, in-play fit probe and probe re-runs), `live.mjs` (Day 3–4, live wall) and `report.mjs` (Day 3, report page).
 
 ## The harness
 
@@ -22,6 +22,9 @@ pi -p "$(cat _/task-day4.md)"
 
 # Day 5 (general oracles, checker probe re-runs, bench re-run)
 pi -p "$(cat _/task-day5.md)"
+
+# Day 6 (in-play fit probe, judges page, demo script, submission numbers)
+pi -p "$(cat _/task-day6.md)"
 ```
 
 After Day 2, `_/chain.sh` ran the swarm twice more (Topheavy and 2048) and then the docs task, all on 17 Dec 2026. Day 3 was run the same way from `_/task-day3.md`; Day 4 from `_/task-day4.md`; Day 5 from `_/task-day5.md` (paused once for a Mac shutdown and resumed with `_/resume.sh`).
@@ -45,7 +48,7 @@ The playtest scripts themselves also call Fireworks Nexus directly. Every model 
 | Day 4 bench + control runs (`swarm.mjs`) | `auto` | `deepseek-v4p1-flash-1214-ultrafast` for 2,549 of 2,551 calls; **`glm-5p3-flash` for 2 step calls** (both in control run `2026-12-17_154035`) |
 | Day 5 bench + control runs + oracles (`swarm.mjs`) | `auto` | 2,383 logged step/oracle calls returned `deepseek-v4p1-flash-1214-ultrafast`; **7 returned `glm-5p3-flash`** (5 in `2026-12-17_164124`, 2 in the superseded `2026-12-17_165147`) |
 
-On Days 1–3 that was the only model id present in any `_/runs/*/log.txt`, `join.log` or checker log: **1,534 calls** across the documented runs (991 on Day 1–2 + 543 on Day 3), and **1,721 calls** counting the short Day 3 smoke runs too, all returned `deepseek-v4p1-flash-1214-ultrafast` from Nexus `auto`. On Day 4 Nexus `auto` returned `glm-5p3-flash` for 2 of the 2,551 calls (both step calls in the control run: `keyboard-only` step 6 and `first-timer-2` step 31); every other Day 4 call returned `deepseek-v4p1-flash-1214-ultrafast`. On Day 5, 2,383 logged step/oracle calls returned `deepseek-v4p1-flash-1214-ultrafast` and 7 returned `glm-5p3-flash` (5 step calls in the move-cue run `2026-12-17_164124`, 2 step calls in the superseded fair-brake run `2026-12-17_165147`). Counting the Day 3, Day 4 and Day 5 smoke runs too: **6,734 calls** across all runs that wrote a `result.md`.
+On Days 1–3 that was the only model id present in any `_/runs/*/log.txt`, `join.log` or checker log: **1,534 calls** across the documented runs (991 on Day 1–2 + 543 on Day 3), and **1,721 calls** counting the short Day 3 smoke runs too, all returned `deepseek-v4p1-flash-1214-ultrafast` from Nexus `auto`. On Day 4 Nexus `auto` returned `glm-5p3-flash` for 2 of the 2,551 calls (both step calls in the control run: `keyboard-only` step 6 and `first-timer-2` step 31); every other Day 4 call returned `deepseek-v4p1-flash-1214-ultrafast`. On Day 5, 2,383 logged step/oracle calls returned `deepseek-v4p1-flash-1214-ultrafast` and 7 returned `glm-5p3-flash` (5 step calls in the move-cue run `2026-12-17_164124`, 2 step calls in the superseded fair-brake run `2026-12-17_165147`). On Day 6, every logged step/oracle call in both runs (`2026-12-18_012104`, `_012626`) returned `deepseek-v4p1-flash-1214-ultrafast`. Counting all smoke, superseded and interrupted runs too: **7,577 calls** across all runs that wrote a `result.md`.
 
 ## Cost and tokens per run
 
@@ -76,13 +79,16 @@ Every call logs its own `model_ms`, token counts and the cost reported by the AP
 | `2026-12-17_222643` | `swarm` | Topheavy `0dc824b^` bench (Day 5), 10 players | 299 | 723,818 | $0.307233 | 723 s | 2,696 ms | 8,835 ms |
 | `2026-12-17_223904` | `swarm` | Topheavy `9291fee^` bench (Day 5), 10 players | 242 | 551,794 | $0.231031 | 497 s | 5,209 ms | 22,006 ms |
 | `2026-12-17_224731` | `swarm` | Topheavy control (live), 10 players, `--live` (Day 5) | 214 | 499,088 | $0.197165 | 737 s | 4,660 ms | 17,987 ms |
-| **Documented total** | | | **5,762** | **9,874,179** | **$4.790797** | | | |
+| `2026-12-18_012104` | `swarm` | Topheavy `4bfe9a8^` bench (Day 6), 9 + 1 wide | 356 | 896,614 | $0.370828 | 312 s | 1,749 ms | 4,532 ms |
+| `2026-12-18_012626` | `swarm` | Topheavy control (live), 10 players, `--live` (Day 6) | 368 | 918,284 | $0.367851 | 432 s | 2,958 ms | 13,573 ms |
+| **Documented total** | | | **6,486** | **11,689,077** | **$5.529476** | | | |
 | Day 3 smoke runs (6 short runs) | `swarm` | Topheavy / Tablecloth, 2–5 players | 187 | 285,803 | $0.120100 | | | |
 | Day 4 smoke run (1 player, 2 steps) | `swarm` | Topheavy `d5c6dcd^` bench | 2 | 2,429 | $0.001115 | 17 s | 2,346 ms | 3,225 ms |
 | Day 5 smoke + superseded + interrupted runs (8 runs) | `swarm` | 1-player oracle smokes, superseded `play-click`, interrupted `fair-brake` | 783 | 1,865,681 | $0.791384 | | | |
-| **All runs total** | | | **6,734** | **12,028,092** | **$5.703397** | | | |
+| Day 6 smoke runs (3 runs) | `swarm` | move-cue 1 + 1 wide, two toy local pages (in-play fit probe) | 119 | 249,506 | $0.102384 | | | |
+| **All runs total** | | | **7,577** | **14,092,496** | **$6.544460** | | | |
 
-A five-player swarm run costs about **$0.10–$0.21** and takes **2.5–4.8 minutes** of wall clock. A ten-player run costs about **$0.12–$0.20**; the 20-player scale run cost **$0.07** because network retries and the 4-minute limit kept the step count low (95 steps). Verification checkers add about **$0.01–$0.04** per run (19 checker calls in the Tablecloth run). The join call itself is cheap: 425–4,562 tokens and $0.000250–$0.005060 across the six Day 2 runs.
+A five-player swarm run costs about **$0.10–$0.21** and takes **2.5–4.8 minutes** of wall clock. A ten-player run costs about **$0.12–$0.37** (Day 6: $0.370828 in 312 s and $0.367851 in 432 s); the 20-player scale run cost **$0.07** because network retries and the 4-minute limit kept the step count low (95 steps). Across all 25 documented runs: 6,486 calls in 8,997 s = **0.72 calls per second**; average cost per player **$0.0239**. Verification checkers add about **$0.01–$0.04** per run (19 checker calls in the Tablecloth run). The join call itself is cheap: 425–4,562 tokens and $0.000250–$0.005060 across the six Day 2 runs.
 
 The build sessions themselves (`pi -p ...`) also went through Nexus, but their token usage was not written into the repo; the numbers above cover the playtest scripts' calls only.
 
@@ -119,6 +125,8 @@ Day 3 speed and retries (all logged in `result.md` and `problems.json`):
 | `2026-12-17_222643` (Day 5 bench `fair-brake`) | 10 | 2,696 ms | 8,835 ms | 2.0% (6/299) | 2 / 1 | 4 / 0 | 3,751 MB |
 | `2026-12-17_223904` (Day 5 bench `play-steer`) | 10 | 5,209 ms | 22,006 ms | 0.8% (2/242) | 2 / 0 | 0 / 1 | 4,428 MB |
 | `2026-12-17_224731` (Day 5 control 10p `--live`) | 10 | 4,660 ms | 17,987 ms | 1.8% (4/214) | 4 / 1 | 0 / 2 | 4,188 MB |
+| `2026-12-18_012104` (Day 6 bench `move-cue`) | 10 | 1,749 ms | 4,532 ms | 0.6% (2/356) | 2 / 0 | 0 / 0 | 4,605 MB |
+| `2026-12-18_012626` (Day 6 control 10p `--live`) | 10 | 2,958 ms | 13,573 ms | 0.3% (1/368) | 1 / 0 | 0 / 0 | 4,885 MB |
 
 Failures handled by the scripts:
 
@@ -246,6 +254,20 @@ The bench found 0 of 5 real bugs. Why: our players only report when they feel st
 9. Update README (lead with the best honest number), BUILD-LOG (Day 5), NEXUS.md, HANDOFF.md. Commit and push.
 
 Rules as before: pnpm, --mute-audio, close all browsers and servers in finally, no sound, the key only at run time, never printed or written, never commit `_/`, never modify the Top Heavy repo. Stop every process you started. End with a 5-line summary.
+```
+
+### Day 6 — `_/task-day6.md`
+
+```text
+Read HANDOFF.md, docs/BENCH.md, docs/BUILD-LOG.md. Day 6, budget 120 minutes. Goal: make the entry impress judges with honest results and a clear story. Hackathon: Fireworks Ultra-fast Buildathon, Indie track, form closes 21 Dec 10:59 EAT.
+
+1. **In-play fit probe (general, not tuned to a bench bug).** The day 5 edge probe ran only at page load. Add: for each player whose viewport is one of the wide or narrow shapes, at its 3rd, 10th and 20th step take a DOM scan of visible text and controls cut off or outside the viewport, and ask the model if any cue, text or button is cut off at the screenshot edges. A cut-off item seen twice = a note. Checker re-runs it. Re-run only the move-cue build (4bfe9a8^, 9 + 1 wide) and the live control; update BENCH.md with a Day 6 column for those two rows only, honest whatever the result.
+2. **Judge page.** One static page docs/index.html (no build step, works from GitHub Pages or opened as a file): what Playtest Swarm is in one line, the hero wall image, the bench table (day 4, 5, 6), cost per run and per player, speed (calls per second, wall time), a "how it works" diagram in plain SVG, links to BENCH.md, BUILD-LOG.md, NEXUS.md and one run report. Clean, readable, no external fonts or scripts.
+3. **Demo video script** in docs/DEMO-SCRIPT.md for a 2-minute screen recording that the owner narrates with his own voice: shot list with times (live wall of 10 to 20 players, the report, the bench before/after, the parcel bug found), and the spoken lines in short plain sentences. Include one line that starts "My favorite feature about Fireworks Nexus is..." based on what we really used (see NEXUS.md).
+4. **Numbers for the form** in docs/SUBMISSION.md: one-paragraph description, what is new, how Nexus and the Fireworks models were used (model names from the logs), total cost and calls, team (solo), links placeholders for repo and video.
+5. Update README (top: the best honest number and a link to docs/index.html), BUILD-LOG (Day 6), HANDOFF.md. Commit and push.
+
+Rules as before: pnpm, --mute-audio, one browser at a time, never detached (no nohup, no &), close all browsers and servers in finally, no sound, the key only at run time, never printed or written, never commit `_/`, never modify the Top Heavy repo. Stop every process you started. End with a 5-line summary.
 ```
 
 The `_/` directory is gitignored, so these prompts are copied here so the repo carries its own record.

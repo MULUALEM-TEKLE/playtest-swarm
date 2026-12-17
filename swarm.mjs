@@ -41,6 +41,10 @@ const FIT_SHAPES = [
   { width: 3440, height: 1080 },
 ];
 const RESTART_RE = /retry|next|again|restart|replay|new game|next level|continue/i;
+// Day 6: in-play fit probe at wide (>=2560 px) and narrow (<=430 px) viewports, at steps 3, 10 and 20.
+// A cut-off item seen at two probe steps becomes a note; the checker replays the actions and re-runs it.
+const IN_PLAY_FIT_STEPS = new Set([3, 10, 20]);
+const isWideOrNarrow = (vp) => vp.width <= 430 || vp.width >= 2560;
 
 const DEFAULT_GOAL = 'play this game like a new player and try to reach its first win or level end';
 
@@ -949,6 +953,33 @@ function textJaccard(a, b) {
   return inter / (A.size + B.size - inter);
 }
 
+// Do two in-play cut-off observations describe the same item? (DOM text vs model text vs DOM text)
+function fitItemSame(a, b) {
+  const aw = normWords(a.text);
+  const bw = normWords(b.text);
+  if (aw.length && bw.length) {
+    const A = new Set(aw);
+    const B = new Set(bw);
+    let inter = 0;
+    for (const w of A) if (B.has(w)) inter++;
+    const j = inter / (A.size + B.size - inter);
+    if (j >= 0.5) return true;
+    const ar = String(a.text || '').toLowerCase().replace(/\s+/g, ' ').trim();
+    const br = String(b.text || '').toLowerCase().replace(/\s+/g, ' ').trim();
+    if (ar.length > 4 && br.length > 4 && (ar.includes(br) || br.includes(ar))) return true;
+    return false;
+  }
+  // DOM items with no usable text: match by tag and position.
+  if (a.domItem && b.domItem) {
+    return (
+      a.domItem.tag === b.domItem.tag &&
+      Math.abs(a.domItem.rect.x - b.domItem.rect.x) <= 12 &&
+      Math.abs(a.domItem.rect.y - b.domItem.rect.y) <= 12
+    );
+  }
+  return false;
+}
+
 // Replay recorded actions on a fresh page (used by oracle checker probes).
 // Entries may be plain actions or { action, gapMs } recorded from the player's timing.
 async function replayActions(page, actions, char, cdp, { perActionMs = 500, maxTotalMs = 45_000 } = {}) {
@@ -1020,6 +1051,8 @@ async function runPlayer(browser, apiKey, char) {
       double_effects: 0,
       same_twice_checks: 0,
       same_twice_notes: 0,
+      in_play_fit_probes: 0,
+      in_play_fit_notes: 0,
       console_errors: 0,
     },
   };
@@ -1168,6 +1201,10 @@ async function runPlayer(browser, apiKey, char) {
     let rideIndex = 0;
     let rideChecks = 0;
     let lastActionEndAt = 0;
+    const inPlayFit = {
+      eligible: isWideOrNarrow(viewport),
+      seen: [], // { text, domItem, model, steps: [], noted }
+    };
 
     for (let step = 1; step <= args.maxSteps; step++) {
       currentStep = step;
@@ -1203,6 +1240,122 @@ async function runPlayer(browser, apiKey, char) {
       for (const n of result.problems) if (!n.screenshot) n.screenshot = rel(shotPath);
       const dataUrl = `data:image/png;base64,${shot.toString('base64')}`;
       const prevDataUrl = prevStepShot ? `data:image/png;base64,${prevStepShot.toString('base64')}` : null;
+
+      // ---- Day 6: in-play fit probe (wide/narrow players only, at steps 3, 10 and 20) ----
+      // DOM scan of visible text/controls cut off or outside the viewport + model check on this
+      // step's screenshot. A cut-off item seen at two probe steps becomes a note (oracle:fit).
+      if (inPlayFit.eligible && IN_PLAY_FIT_STEPS.has(step) && Date.now() < deadline) {
+        try {
+          const label = `${viewport.width}x${viewport.height}`;
+          oracleStats.in_play_fit_probes++;
+          const scan = await domFitScan(page);
+          const observations = scan.items.slice(0, 8).map((item) => ({
+            kind: 'dom',
+            text: item.text || '',
+            domItem: item,
+          }));
+          retryStats.oracleCalls++;
+          const fitOut = await callStructured(apiKey, {
+            system: FIT_SYSTEM,
+            userContent: [
+              {
+                type: 'text',
+                text: `Screenshot of the web game during play at ${label} (step ${step}). List anything cut off at the edges. Reply with only the JSON object.`,
+              },
+              { type: 'image_url', image_url: { url: dataUrl } },
+            ],
+            parse: (parsed) => {
+              if (!parsed || typeof parsed !== 'object') return null;
+              const arr = Array.isArray(parsed.cut_off) ? parsed.cut_off : Array.isArray(parsed.items) ? parsed.items : null;
+              if (!arr) return parsed.none === true ? { cutOff: [] } : null;
+              const cutOff = arr
+                .map((x) =>
+                  typeof x === 'string'
+                    ? { what: x, where: '' }
+                    : { what: String(x?.what || x?.description || ''), where: String(x?.where || '') },
+                )
+                .filter((x) => x.what)
+                .slice(0, 6);
+              return { cutOff };
+            },
+            onLog: (msg) => plog(`player=${char.id} step=${step} in_play_fit ${msg}`),
+            deadline,
+          });
+          if (fitOut.ok) {
+            recordCall('oracle', char.id, step, fitOut.res);
+            result.modelTimes.push(fitOut.res.ms);
+            result.tokens += fitOut.res.totalTokens || 0;
+            if (fitOut.res.cost !== null) {
+              result.costShown = true;
+              result.cost += fitOut.res.cost;
+            }
+            for (const mi of fitOut.value.cutOff) {
+              observations.push({ kind: 'model', text: mi.what, what: mi.what, where: mi.where });
+            }
+          }
+          const stepHits = [];
+          for (const obs of observations) {
+            let entry = inPlayFit.seen.find((e) => fitItemSame(e, obs));
+            if (!entry) {
+              entry = { text: obs.text, domItem: obs.domItem || null, model: null, steps: [], noted: false };
+              inPlayFit.seen.push(entry);
+            }
+            if (obs.domItem && !entry.domItem) entry.domItem = obs.domItem;
+            if (obs.kind === 'model' && !entry.model) entry.model = { what: obs.what, where: obs.where };
+            if (!entry.steps.includes(step)) entry.steps.push(step);
+            stepHits.push(entry);
+          }
+          for (const entry of stepHits) {
+            if (entry.noted || entry.steps.length < 2) continue;
+            entry.noted = true;
+            oracleStats.in_play_fit_notes++;
+            const d = entry.domItem;
+            const seenStr = entry.steps.join(' and ');
+            const whatText = d
+              ? `Edge fit during play (${label}): ${d.isControl ? 'control' : 'text'} "${String(d.text || d.tag).slice(0, 60)}" is ${
+                  d.outsideViewport ? 'outside the viewport' : 'cut off'
+                }${d.clipped ? ' (clipped by container)' : ''} (seen at steps ${seenStr})`
+              : `Edge fit during play (${label}): model sees cut-off: ${String(entry.model?.what || entry.text).slice(0, 120)} (seen at steps ${seenStr})`;
+            const whereText = d
+              ? `screen ${label}, step ${step}, ${d.tag} at ${d.rect.x},${d.rect.y} size ${d.rect.w}x${d.rect.h}`
+              : `screen ${label}, step ${step}${entry.model?.where ? `, ${entry.model.where}` : ''}`;
+            pushOracleNote({
+              id: `${char.id}-s${step}-fit`,
+              player: char.id,
+              character: char.label,
+              step,
+              kind: 'broken',
+              what: whatText,
+              where: whereText,
+              at: stepAt,
+              screenshot: rel(shotPath),
+              clip: null,
+              actions_before: [...history.slice(-5)],
+              source: 'oracle:fit',
+              replay_actions: cloneActions(actionLog),
+              oracle: {
+                type: 'fit',
+                shape: label,
+                viewport: { width: viewport.width, height: viewport.height },
+                evidence: d ? 'dom' : 'model',
+                in_play: true,
+                step,
+                seen_steps: [...entry.steps],
+                dom_item: d || undefined,
+                what: d ? String(d.text || d.tag) : String(entry.model?.what || entry.text),
+                where: d ? '' : String(entry.model?.where || ''),
+              },
+            });
+          }
+          plog(
+            `player=${char.id} step=${step} in_play_fit shape=${label} dom_items=${scan.items.length} model_cut_off=${
+              fitOut.ok ? fitOut.value.cutOff.length : 'n/a'
+            } seen=${inPlayFit.seen.length}`,
+          );
+        } catch {
+          // the probe must never end a player
+        }
+      }
 
       // Same-twice probe: in a 2nd (or later) play of a level, compare this moment with the
       // most similar moment of the first play and ask the model if the game objects look the same.
@@ -2505,9 +2658,12 @@ async function verifyOracleNote(browser, apiKey, note, checkerId) {
         out.reason = `re-ran both plays: objects look the same (${j?.what_changed || 'same'})`;
       }
     } else if (o.type === 'fit') {
+      // In-play fit notes replay the player's actions first, then re-run the scan + model check.
+      if (note.replay_actions && note.replay_actions.length) await replay(note.replay_actions);
       const scan = await domFitScan(page);
       const shot = await snap('probe-fit.png');
       const domItem = o.dom_item;
+      const when = o.in_play ? ` during play (after replaying ${(note.replay_actions || []).length} action(s))` : '';
       let domMatch = null;
       if (domItem) {
         domMatch = scan.items.find(
@@ -2518,21 +2674,21 @@ async function verifyOracleNote(browser, apiKey, note, checkerId) {
       }
       if (domMatch) {
         out.verdict = 'confirmed';
-        out.reason = `re-ran edge probe at ${o.shape}: ${domMatch.tag} "${domMatch.text.slice(0, 40)}" is still cut off at ${domMatch.rect.x},${domMatch.rect.y}`;
+        out.reason = `re-ran edge probe${when} at ${o.shape}: ${domMatch.tag} "${domMatch.text.slice(0, 40)}" is still cut off at ${domMatch.rect.x},${domMatch.rect.y}`;
       } else if (!domItem && scan.items.length) {
         out.verdict = 'confirmed';
-        out.reason = `re-ran edge probe at ${o.shape}: ${scan.items.length} cut-off element(s) found (${scan.items[0].tag} "${scan.items[0].text.slice(0, 30)}")`;
+        out.reason = `re-ran edge probe${when} at ${o.shape}: ${scan.items.length} cut-off element(s) found (${scan.items[0].tag} "${scan.items[0].text.slice(0, 30)}")`;
       } else {
         const j = await modelJudge(FIT_SYSTEM, [
-          { type: 'text', text: `Screenshot of the web game at ${o.shape}. Reported: ${JSON.stringify(note.what)}` },
+          { type: 'text', text: `Screenshot of the web game${when} at ${o.shape}. Reported: ${JSON.stringify(note.what)}` },
           { type: 'image_url', image_url: { url: `data:image/png;base64,${shot.toString('base64')}` } },
         ]);
         const arr = Array.isArray(j?.cut_off) ? j.cut_off : [];
         if (arr.length) {
           out.verdict = 'confirmed';
-          out.reason = `re-ran edge probe at ${o.shape}: model sees ${arr.length} cut-off item(s): ${String(arr[0]?.what || arr[0] || '').slice(0, 80)}`;
+          out.reason = `re-ran edge probe${when} at ${o.shape}: model sees ${arr.length} cut-off item(s): ${String(arr[0]?.what || arr[0] || '').slice(0, 80)}`;
         } else {
-          out.reason = `re-ran edge probe at ${o.shape}: nothing cut off found again`;
+          out.reason = `re-ran edge probe${when} at ${o.shape}: nothing cut off found again`;
         }
       }
     } else if (o.type === 'console') {
@@ -3062,7 +3218,9 @@ try {
       ot.surprise || 0
     }), dead inputs ${ot.dead_inputs || 0}, controls needing 2+ presses ${ot.repeat_press_controls || 0}, double effects ${
       ot.double_effects || 0
-    }, same-twice checks ${ot.same_twice_checks || 0} (notes ${ot.same_twice_notes || 0}), console errors ${ot.console_errors || 0}`,
+    }, same-twice checks ${ot.same_twice_checks || 0} (notes ${ot.same_twice_notes || 0}), in-play fit probes ${
+      ot.in_play_fit_probes || 0
+    } (notes ${ot.in_play_fit_notes || 0}), console errors ${ot.console_errors || 0}`,
   );
   if (fitProbe) {
     md.push(`- Edge/fit probe: ${fitProbe.notes.length} note(s) across ${fitProbe.shapes.length} screen shapes`);
@@ -3121,7 +3279,7 @@ try {
     if (p.oracleStats) {
       const s = p.oracleStats;
       md.push(
-        `- Oracles: expectations ${s.expectations} (met ${s.met}, not met ${s.not_met}, surprise ${s.surprise}), dead inputs ${s.dead_inputs}, controls needing 2+ presses ${s.repeat_press_controls} (extra presses ${s.presses_needing_2plus}), double effects ${s.double_effects}, same-twice checks ${s.same_twice_checks} (notes ${s.same_twice_notes}), console errors ${s.console_errors}`,
+        `- Oracles: expectations ${s.expectations} (met ${s.met}, not met ${s.not_met}, surprise ${s.surprise}), dead inputs ${s.dead_inputs}, controls needing 2+ presses ${s.repeat_press_controls} (extra presses ${s.presses_needing_2plus}), double effects ${s.double_effects}, same-twice checks ${s.same_twice_checks} (notes ${s.same_twice_notes}), in-play fit probes ${s.in_play_fit_probes || 0} (notes ${s.in_play_fit_notes || 0}), console errors ${s.console_errors}`,
       );
     }
     md.push('');
