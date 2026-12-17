@@ -69,3 +69,40 @@ Turned the runs into a repo a judge can read: `README.md`, `docs/runs/{tableclot
 ![Hero wall: the 5 players' last 3 screens from the latest swarm run, play2048.co](media/wall.png)
 
 *`docs/media/wall.png` — latest swarm run `2026-12-17_142119`; live version in `docs/media/wall.gif` (10 s, 40 steps, 361 KB).*
+
+---
+
+## Day 3 — 17 Dec 2026, 14:26–15:20 EAT
+
+**Tried:** make the report trusted and the demo a money shot. Four changes in `swarm.mjs` plus two new files (`live.mjs`, `report.mjs`):
+
+- **Retries with a JSON reminder.** Empty or invalid model output is retried up to 2 times with a short reminder of the JSON format; after 3 bad answers the step becomes a wait and the player continues. Network errors retry up to 3 times, then the step also becomes a wait (a player only stops after 6 network-failed steps, or at the 4-minute limit). A bad answer never ends a player. Retry rate is logged in `result.md`, `problems.json` and the report.
+- **Tester-error fixes.** Keyboard players get the game canvas focused and clicked once before step 1. The prompt teaches the difference between "the game did not react" and "nothing could move" (an arrow key with tiles already at the edge is a normal no-op, not a bug).
+- **Verify every joined problem.** A fresh checker player (new context, own video and clip, up to 15 steps, 5 checkers in parallel) follows the reported steps and marks each joined problem `confirmed` / `not_reproduced` / `tester_error`. Only confirmed problems enter the top 5. Severity is `blocker` / `major` / `minor`, sorted severity first then players hit. Counts are shown in the report (`2 found, 0 confirmed`).
+- **Report page.** `_/runs/<time>/report.html`, one self-contained dark file with relative clips and screenshots: header (game, players, time, cost, counts, retry rate, peak memory), top 5 confirmed problem cards (title, severity, players hit, checker clip in a `<video>` tag, steps to repeat, one-line fix idea), a verification ledger of every joined problem, a player wall, and the footer "Played by AI players on Fireworks Nexus Auto (open models)". `pnpm report` opens the newest one.
+- **Live wall.** `pnpm swarm <url> --players N --live` starts a localhost-only page (`127.0.0.1`, random port) with a frame every 0.5 s per player, each character's name, its last thought in one line, and a red flash + PROBLEM badge when it notes a problem. Tuned for 1920×1080 with a blurred copy of each frame behind portrait phone screens.
+- **Scale + memory logging.** `--players` now allows up to 20. A sampler sums the node process + Chromium RSS every 5 s and logs the peak.
+
+**Run by run:**
+
+| Time | Game | Players | Finished | Found / confirmed | Steps | Calls | Cost | Tokens | Wall clock | Avg / slowest | Retry rate | Peak mem | What happened |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 14:40 `…144036` | Topheavy, default goal, `--live` | 10 | 2/10 | 0 / 0 | 236 | 232 | $0.204487 | 356,627 | 280 s | 5,413 / 17,936 ms | 19.9% (47/236) | 4,369 MB | 2 players reached the First Hill level end; no problem notes in 236 steps; 4 network-failed steps waited and players continued; **no `model error` stops** |
+| 14:45 `…144540` | Topheavy, default goal, `--live` | 20 | 0/20 | 0 / 0 | 95 | 95 | $0.069089 | 137,629 | 470 s | 7,701 / 15,172 ms | 49.5% (47/95) | 5,883 MB | 20 players fit in 16 GB RAM, but 20 contexts + live frames saturated CPU/GPU: 8 `page.screenshot` 30 s timeouts, most players hit the 4-min limit at 1–9 steps; one hung call pushed finalisation to 7.8 min |
+| 14:53 `…145358` | Tablecloth, "play the first 3 tables", `--live` | 10 | 0/10 | 2 / 0 | 210 | 216 | $0.118438 | 285,507 | 459 s | 5,675 / 27,661 ms | 21.3% (49/230) | 3,743 MB | 26 notes joined into 2 problems (loading-screen stall, 6 players; "Get ready" overlay/cloth drag, 2 players); fresh checkers reproduced neither → both `not_reproduced`, 0 confirmed, each with its own clip |
+
+The Day 3 smoke runs (not in the table above): 6 short runs at 2–5 players and `--max-steps` 2–15, 187 calls, $0.120100, used to prove the live wall, parse retry, checker clip and report before the real runs. Total Day 3 including smoke runs: 730 calls, 1,065,566 tokens, $0.512114; every call still returned `deepseek-v4p1-flash-1214-ultrafast`.
+
+**What failed / what we fixed on the way:**
+
+- **A CSS class collision in the live wall:** the tile got class `flash` when it noted a problem, which also matched the `.flash` overlay rule (`position:absolute; inset:0`) and made those tiles disappear from the grid. Renamed to `flashing` and removed it after 1.6 s. Caught on the 10-player Tablecloth live screenshot (only the 3 tiles without a problem were visible); verified afterwards with a local 5-tile flash test.
+- **Hung model calls could outlive the 4-minute deadline** (the 20-player run took 7.8 min to finish because a call started at 14:49 hung through 60 s × 3 retries). Call timeout is now 60 s and retry loops check the player/checker deadline; a 20-player run no longer waits on a call past its deadline.
+- **20 players is memory-fine but CPU-tight with `--live`.** 5.9 GB peak is comfortable on 16 GB, but 40 screenshots/s for the live wall plus 20 renderers caused screenshot timeouts and a 49.5% retry rate. Run 20 in two rounds of 10 when you need real depth.
+- **Verification rejected both Tablecloth problems.** The 10-player swarm loaded 10 WebGPU contexts at once and saw a 20–25 s loading screen and a "Get ready" overlay; a single fresh checker loaded in a few seconds, played the cloth drag, and reached the results screen (7/7 standing, score 146). Both stayed out of the top 5. That is the point of the checker: the counts in the report are `2 found, 0 confirmed`, not 2 bugs.
+- **Keyboard focus fixed the Day 2 keyboard complaints on Tablecloth.** `keyboard-only` now gets the canvas focused before step 1; in the 10-player run it raised no keyboard problem and the prompt no longer treats an edge-blocked arrow key as a bug.
+- **Retry rates are high because the network was flaky**, not because the model was bad: 19.9%, 49.5% and 21.3% of calls needed a retry; parse retries were 4, 5 and 1 (only 1 unrecovered, treated as a wait). No player ended with `model error`.
+- **Raw videos are pruned** after all clips are cut, so a 10-player run folder is screenshots + small clips instead of ~400 MB of video.
+
+![Day 3 money shot: the live wall with 20 AI players on Topheavy, 0.5 s frames, last thought per tile, 1920×1080](media/live.png)
+
+*`docs/media/live.png` — the `--live` wall during run `2026-12-17_144540` (20 players, Topheavy, 1920×1080). A red flash and PROBLEM badge appear on any tile that notes a problem; the report page from run `2026-12-17_145358` is `docs/media/report.png`.*

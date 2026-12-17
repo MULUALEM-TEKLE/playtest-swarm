@@ -3,8 +3,10 @@
 // Usage: pnpm swarm <url> [--players N] [--goal "..."]
 
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, writeFileSync, appendFileSync, existsSync, renameSync, rmSync } from 'node:fs';
+import { mkdirSync, writeFileSync, appendFileSync, existsSync, renameSync, rmSync, readdirSync } from 'node:fs';
 import { join, resolve, relative } from 'node:path';
+import { startLiveServer } from './live.mjs';
+import { buildReport } from './report.mjs';
 
 // Keep Playwright browsers inside this folder (never install outside it).
 const localBrowsers = resolve('.playwright-browsers');
@@ -20,6 +22,10 @@ const PLAYER_TIME_MS = 4 * 60 * 1000;
 const MAX_TOKENS = 3000;
 const DESKTOP_VIEWPORT = { width: 1280, height: 800 };
 const PHONE_VIEWPORT = { width: 390, height: 844 };
+const MAX_PLAYERS = 20;
+const MAX_VERIFY_STEPS = 15;
+const VERIFY_TIME_MS = 3 * 60 * 1000;
+const VERIFY_CONCURRENCY = 5;
 
 const DEFAULT_GOAL = 'play this game like a new player and try to reach its first win or level end';
 
@@ -56,7 +62,7 @@ const CHARACTERS = [
       'Taps and swipes/drags with one finger.',
     extra:
       'Use only drag (touch swipe) or click (tap). Never use key actions. ' +
-      'Coordinates are in 390x844 screenshot pixels.',
+      'Coordinates are in 390x844 screenshot pixels. Swipe smoothly (duration 300-600ms) so the game registers the gesture.',
     waitMs: 700,
     phone: true,
   },
@@ -68,7 +74,9 @@ const CHARACTERS = [
       'Has no mouse or touch. Only uses the keyboard: Tab, Shift+Tab, Enter, Space, Arrow keys, Escape.',
     extra:
       'Use ONLY key actions (or wait/done). Navigate with Tab, activate with Enter or Space, move with Arrow keys. ' +
-      'Never click or drag.',
+      'Never click or drag. The page/canvas is focused for you before step 1. ' +
+      'If a key does nothing, try another key (e.g. Tab to a control, then Enter) before calling it a problem. ' +
+      'A key that moves nothing because everything is already at the edge or nothing can move is NOT a problem.',
     waitMs: 700,
     keyboardOnly: true,
   },
@@ -87,20 +95,24 @@ const CHARACTERS = [
 ];
 
 function parseArgs(argv) {
-  const out = { url: null, goal: DEFAULT_GOAL, players: 5 };
+  const out = { url: null, goal: DEFAULT_GOAL, players: 5, live: false, maxSteps: MAX_STEPS };
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--goal' && argv[i + 1]) out.goal = argv[++i];
     else if (argv[i] === '--players' && argv[i + 1]) {
       const n = parseInt(argv[++i], 10);
-      if (Number.isFinite(n) && n >= 1) out.players = Math.min(n, 10);
-    } else if (!out.url) out.url = argv[i];
+      if (Number.isFinite(n) && n >= 1) out.players = Math.min(n, MAX_PLAYERS);
+    } else if (argv[i] === '--max-steps' && argv[i + 1]) {
+      const n = parseInt(argv[++i], 10);
+      if (Number.isFinite(n) && n >= 1) out.maxSteps = Math.min(n, MAX_STEPS);
+    } else if (argv[i] === '--live') out.live = true;
+    else if (!out.url) out.url = argv[i];
   }
   return out;
 }
 
 const args = parseArgs(process.argv.slice(2));
 if (!args.url) {
-  console.error('Usage: pnpm swarm <url> [--players N] [--goal "..."]');
+  console.error('Usage: pnpm swarm <url> [--players N] [--goal "..."] [--live]');
   process.exit(1);
 }
 
@@ -162,6 +174,7 @@ const resultPath = join(runDir, 'result.md');
 const problemsPath = join(runDir, 'problems.json');
 
 const rel = (p) => relative(runDir, p);
+let live = null;
 
 function logLine(line) {
   appendFileSync(logPath, line + '\n');
@@ -198,13 +211,20 @@ function extractJson(text) {
   }
 }
 
-async function callModel(apiKey, { system, userContent, maxTokens = MAX_TOKENS }) {
+const PARSE_REMINDER =
+  'Your last reply was not valid JSON or had no usable action. Reply with ONLY one JSON object, no prose, no markdown, no code fences. ' +
+  'Example: {"action":"click","x":640,"y":576} or {"action":"key","key":"ArrowLeft"} or {"action":"wait","ms":800}. ' +
+  'Include the optional "problem" object only if this step really shows a problem.';
+
+async function callModel(apiKey, { system, userContent, maxTokens = MAX_TOKENS, reminder = '', timeoutMs = 60_000 }) {
+  const messages = [
+    { role: 'system', content: system },
+    { role: 'user', content: userContent },
+  ];
+  if (reminder) messages.push({ role: 'user', content: reminder });
   const body = {
     model: MODEL,
-    messages: [
-      { role: 'system', content: system },
-      { role: 'user', content: userContent },
-    ],
+    messages,
     max_tokens: maxTokens,
   };
   const t0 = performance.now();
@@ -215,7 +235,7 @@ async function callModel(apiKey, { system, userContent, maxTokens = MAX_TOKENS }
       authorization: `Bearer ${apiKey}`,
     },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(120_000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   const text = await res.text();
   const ms = Math.round(performance.now() - t0);
@@ -236,23 +256,75 @@ async function callModel(apiKey, { system, userContent, maxTokens = MAX_TOKENS }
   };
 }
 
-async function callModelRetry(apiKey, payload, onError) {
-  const delays = [0, 1500, 4000];
-  let lastErr;
-  for (let attempt = 0; attempt < delays.length; attempt++) {
-    if (delays[attempt]) await sleep(delays[attempt]);
-    try {
-      return await callModel(apiKey, payload);
-    } catch (e) {
-      lastErr = e;
+// Retry network errors (up to 2 extra tries) and empty/invalid JSON answers
+// (up to 2 extra tries with a short reminder of the JSON format).
+// Returns { ok, res, parsed, value, parseFailed, error, attempts, parseAttempts }.
+async function callStructured(apiKey, { system, userContent, parse, onLog, deadline = 0 }) {
+  const parseAttempts = 3; // first try + up to 2 reminder retries
+  let reminder = '';
+  let lastRes = null;
+  let lastParsed = null;
+  let lastErr = null;
+  const pastDeadline = () => deadline && Date.now() >= deadline;
+  for (let attempt = 0; attempt < parseAttempts; attempt++) {
+    if (pastDeadline()) {
+      lastErr = lastErr || new Error('player deadline reached');
+      break;
+    }
+    if (attempt > 0) {
+      retryStats.parseRetries++;
+      await sleep(350);
+    }
+    let res = null;
+    let netOk = false;
+    for (let net = 0; net < 3; net++) {
+      if (pastDeadline()) {
+        lastErr = lastErr || new Error('player deadline reached');
+        break;
+      }
+      if (net > 0) {
+        retryStats.networkRetries++;
+        await sleep(net === 1 ? 1200 : 3000);
+      }
       try {
-        onError?.(e, attempt);
-      } catch {
-        // ignore logging errors
+        const remaining = deadline ? Math.max(5_000, Math.min(60_000, deadline - Date.now())) : 60_000;
+        res = await callModel(apiKey, { system, userContent, maxTokens: MAX_TOKENS, reminder, timeoutMs: remaining });
+        netOk = true;
+        break;
+      } catch (e) {
+        lastErr = e;
+        try {
+          onLog?.(`network_retry attempt=${net + 1} error=${JSON.stringify(String(e).slice(0, 200))}`);
+        } catch {
+          // ignore log errors
+        }
       }
     }
+    if (!netOk) {
+      retryStats.networkFailures++;
+      return { ok: false, error: lastErr, res: null, parsed: null, value: null, parseFailed: false, attempts: attempt + 1 };
+    }
+    lastRes = res;
+    const parsed = extractJson(res.content);
+    lastParsed = parsed;
+    const value = parse(parsed, res.content);
+    if (value) {
+      return { ok: true, res, parsed, value, attempts: attempt + 1, parseAttempts: attempt + 1 };
+    }
+    try {
+      const raw = String(res.content || '').replace(/\s+/g, ' ').slice(0, 120);
+      onLog?.(
+        `parse_retry attempt=${attempt + 1} error=${JSON.stringify(
+          raw ? `invalid/empty output: ${raw}` : 'empty content',
+        )}`,
+      );
+    } catch {
+      // ignore log errors
+    }
+    reminder = PARSE_REMINDER;
   }
-  throw lastErr;
+  retryStats.parseFailures++;
+  return { ok: false, res: lastRes, parsed: lastParsed, value: null, parseFailed: true, error: null, attempts: parseAttempts };
 }
 
 // ---------- shared run stats (model calls happen in parallel) ----------
@@ -261,6 +333,15 @@ const calls = []; // {kind, player, step, ms, cost, tokens, model, at}
 const errors = [];
 const noteList = []; // all problem notes across players
 const playerResults = [];
+const retryStats = {
+  stepCalls: 0,
+  verifyCalls: 0,
+  joinCalls: 0,
+  parseRetries: 0,
+  parseFailures: 0,
+  networkRetries: 0,
+  networkFailures: 0,
+};
 
 function recordCall(kind, player, step, result) {
   const entry = {
@@ -306,7 +387,8 @@ Look at the screenshot and choose ONE next action. Reply with ONLY one JSON obje
 - {"action":"wait","ms":1000}
 - {"action":"done","note":"why the goal is complete"}
 Coordinates are in screenshot pixels from the top-left.
-If this step shows a problem, add "problem": {"kind":"stuck|broken|confusing|slow","what":"short description","where":"screen area or element"}. Always add a problem when your last action changed nothing, you had to repeat yourself, something broke or froze, or you could not tell what to do. Omit "problem" only when the step went fine.
+If this step shows a problem, add "problem": {"kind":"stuck|broken|confusing|slow","what":"short description","where":"screen area or element"}. Report a problem when something broke or froze, when the game ignored an input that should have worked, when you had to repeat yourself with no progress, or when you could not tell what to do. Omit "problem" when the step went fine.
+Input facts: an action that changes nothing is not always a problem. In a grid or puzzle game, pressing an arrow key when pieces are already against that edge, or tapping something that cannot move, is a normal no-op ("nothing could move"), not "the game did not react". Only report input as ignored when there was a legal move or an obvious control and nothing happened. If nothing could move, choose a different action and do not report a problem.
 Use done only when the goal is actually complete. Reply with the JSON object immediately and keep reasoning brief.`;
 }
 
@@ -469,6 +551,61 @@ function actionsSimilar(a, b) {
 
 // ---------- browser actions ----------
 
+// Click/focus the game canvas once so keyboard input actually reaches the page.
+async function focusCanvas(page, log) {
+  try {
+    const info = await page.evaluate(() => {
+      const c = document.querySelector('canvas');
+      const el = c || document.body;
+      if (el && !el.hasAttribute('tabindex')) el.setAttribute('tabindex', '-1');
+      try {
+        el.focus?.();
+      } catch {
+        // ignore
+      }
+      try {
+        window.focus?.();
+      } catch {
+        // ignore
+      }
+      return { tag: el?.tagName || 'none', active: document.activeElement?.tagName || 'none' };
+    });
+    let clicked = null;
+    const canvas = page.locator('canvas').first();
+    if ((await canvas.count()) > 0) {
+      try {
+        await canvas.click({ position: { x: 4, y: 4 }, timeout: 1500 });
+        clicked = 'canvas@4,4';
+      } catch {
+        clicked = 'canvas-click-failed';
+      }
+    } else {
+      try {
+        await page.mouse.click(4, 4);
+        clicked = 'body@4,4';
+      } catch {
+        clicked = 'body-click-failed';
+      }
+    }
+    const out = { ...info, clicked };
+    log?.(out);
+    return out;
+  } catch (e) {
+    log?.({ error: String(e).slice(0, 120) });
+    return null;
+  }
+}
+
+function actionSummary(a) {
+  if (!a) return '…';
+  if (a.action === 'click') return `click ${a.x},${a.y}`;
+  if (a.action === 'drag') return `drag ${a.x1},${a.y1} -> ${a.x2},${a.y2}`;
+  if (a.action === 'key') return `key ${a.key}`;
+  if (a.action === 'wait') return `wait ${a.ms}ms`;
+  if (a.action === 'done') return `done: ${a.note || ''}`.slice(0, 90);
+  return a.action;
+}
+
 async function touchSwipe(page, cdp, a) {
   const steps = 12;
   await cdp.send('Input.dispatchTouchEvent', {
@@ -581,12 +718,18 @@ async function runPlayer(browser, apiKey, char) {
     video: null,
     videoStartAt: null,
     videoEndAt: null,
+    finalScreenshot: null,
+    lastScreenshot: null,
+    lastThought: '',
+    focus: null,
   };
 
   let context = null;
   let video = null;
   let page = null;
   let cdp = null;
+  let liveTimer = null;
+  let lastShotPath = null;
   const playerStart = Date.now();
 
   try {
@@ -608,6 +751,34 @@ async function runPlayer(browser, apiKey, char) {
     await page.goto(args.url, { waitUntil: 'load', timeout: 45_000 });
     await page.waitForTimeout(2500);
 
+    if (char.keyboardOnly) {
+      const f = await focusCanvas(page, (info) => {
+        const line = `player=${char.id} focus=${JSON.stringify(info)}`;
+        plog(line);
+        logLine(line);
+      });
+      if (f) result.focus = f;
+    }
+
+    if (live) {
+      live.pushStatus(char.id, 'playing');
+      let frameBusy = false;
+      const grab = async () => {
+        if (frameBusy || !page || page.isClosed()) return;
+        frameBusy = true;
+        try {
+          const buf = await page.screenshot({ type: 'jpeg', quality: 55 });
+          live.pushFrame(char.id, buf);
+        } catch {
+          // ignore frame capture errors
+        } finally {
+          frameBusy = false;
+        }
+      };
+      grab();
+      liveTimer = setInterval(grab, 500);
+    }
+
     const gpu = await page.evaluate(async () => {
       if (!navigator.gpu) return { ok: false, why: 'navigator.gpu missing' };
       try {
@@ -626,9 +797,10 @@ async function runPlayer(browser, apiKey, char) {
     const seenProblems = new Set();
     let prevAction = null;
     let consecutiveFailed = 0;
+    let consecutiveNetworkFailures = 0;
     const deadline = playerStart + PLAYER_TIME_MS;
 
-    for (let step = 1; step <= MAX_STEPS; step++) {
+    for (let step = 1; step <= args.maxSteps; step++) {
       if (Date.now() >= deadline) {
         result.stopReason = 'time limit (4 min)';
         break;
@@ -637,37 +809,71 @@ async function runPlayer(browser, apiKey, char) {
       const shotName = `step-${String(step).padStart(2, '0')}.png`;
       const shotPath = join(pdir, shotName);
       const shot = await page.screenshot({ path: shotPath, type: 'png' });
+      lastShotPath = shotPath;
+      result.lastScreenshot = rel(shotPath);
       const dataUrl = `data:image/png;base64,${shot.toString('base64')}`;
 
-      let modelRes;
-      try {
-        modelRes = await callModelRetry(
-          apiKey,
-          {
-            system,
-            userContent: [
-              { type: 'text', text: userText(history) },
-              { type: 'image_url', image_url: { url: dataUrl } },
-            ],
-            maxTokens: MAX_TOKENS,
-          },
-          (e, attempt) => {
-            const msg = `player=${char.id} step=${step} model_retry attempt=${attempt + 1} error=${JSON.stringify(
-              String(e).slice(0, 200),
-            )}`;
-            plog(msg);
-            errors.push(`${char.id} step ${step}: ${String(e).slice(0, 160)}`);
-          },
-        );
-      } catch (e) {
-        result.errors.push(String(e).slice(0, 200));
-        errors.push(`${char.id} step ${step}: ${String(e).slice(0, 160)}`);
-        result.stopReason = 'model error: ' + String(e).slice(0, 160);
-        break;
-      }
-
       result.steps = step;
-      const callEntry = recordCall('step', char.id, step, modelRes);
+      retryStats.stepCalls++;
+      const out = await callStructured(apiKey, {
+        system,
+        userContent: [
+          { type: 'text', text: userText(history) },
+          { type: 'image_url', image_url: { url: dataUrl } },
+        ],
+        parse: (parsed) => {
+          const a = normalizeAction(parsed, viewport, char);
+          if (!a) return null;
+          return { action: a, prob: normalizeProblem(parsed?.problem) };
+        },
+        onLog: (msg) => {
+          const line = `player=${char.id} step=${step} ${msg}`;
+          plog(line);
+          logLine(line);
+        },
+        deadline,
+      });
+
+      if (!out.ok) {
+        if (out.parseFailed) {
+          const msg = `player=${char.id} step=${step} parse_failed_after=3 fallback=wait`;
+          plog(msg);
+          logLine(msg);
+          live?.pushStep(char.id, step);
+          live?.pushThought(char.id, 'invalid model output x3 -> wait');
+          result.lastThought = 'invalid model output x3 -> wait';
+          await sleep(700);
+          continue;
+        }
+        // Network failure after retries: wait and keep playing (never end a player on one bad answer).
+        consecutiveNetworkFailures++;
+        const errStr = String(out.error).slice(0, 160);
+        const msg = `player=${char.id} step=${step} network_failed_after_retries=${consecutiveNetworkFailures} error=${JSON.stringify(
+          errStr,
+        )}`;
+        plog(msg);
+        logLine(msg);
+        result.errors.push(`step ${step}: network error: ${errStr}`);
+        errors.push(`${char.id} step ${step}: ${errStr}`);
+        live?.pushStep(char.id, step);
+        live?.pushThought(char.id, 'network error -> wait');
+        result.lastThought = 'network error -> wait';
+        if (consecutiveNetworkFailures >= 6) {
+          result.stopReason = 'network down (6 failed steps): ' + errStr;
+          break;
+        }
+        await sleep(1200);
+        continue;
+      }
+      consecutiveNetworkFailures = 0;
+
+      const modelRes = out.res;
+      if (out.parseAttempts > 1) {
+        const msg = `player=${char.id} step=${step} parse_recovered_after=${out.parseAttempts}`;
+        plog(msg);
+        logLine(msg);
+      }
+      recordCall('step', char.id, step, modelRes);
       result.modelTimes.push(modelRes.ms);
       result.tokens += modelRes.totalTokens || 0;
       if (modelRes.cost !== null) {
@@ -678,16 +884,9 @@ async function runPlayer(browser, apiKey, char) {
         result.slowestCall = { ms: modelRes.ms, step, kind: 'step' };
       }
 
-      const parsed = extractJson(modelRes.content);
-      let action = normalizeAction(parsed, viewport, char);
-      let parseNote = '';
-      if (!action) {
-        const rawSnippet = String(modelRes.content || '').replace(/\s+/g, ' ').slice(0, 120);
-        parseNote = ` (invalid model output, treated as wait${rawSnippet ? `; raw=${JSON.stringify(rawSnippet)}` : '; empty content'})`;
-        action = { action: 'wait', ms: char.id === 'impatient' ? 200 : 500 };
-      }
-
-      const prob = normalizeProblem(parsed?.problem);
+      let action = out.value.action;
+      const prob = out.value.prob;
+      live?.pushStep(char.id, step);
       if (prob) {
         const key = `${prob.kind}|${prob.what.toLowerCase().replace(/\s+/g, ' ').trim()}`;
         if (!seenProblems.has(key)) {
@@ -708,7 +907,15 @@ async function runPlayer(browser, apiKey, char) {
           };
           noteList.push(note);
           result.problems.push(note);
+          live?.pushProblem(char.id, prob.what);
+          result.lastThought = `PROBLEM: ${prob.what}`;
+        } else {
+          live?.pushThought(char.id, actionSummary(action));
+          result.lastThought = actionSummary(action);
         }
+      } else {
+        live?.pushThought(char.id, actionSummary(action));
+        result.lastThought = actionSummary(action);
       }
 
       const shaped = shapeAction(char, action, step);
@@ -721,7 +928,7 @@ async function runPlayer(browser, apiKey, char) {
       const costStr = modelRes.cost !== null ? ` cost=$${modelRes.cost.toFixed(6)}` : '';
       const probStr = prob ? ` problem=${JSON.stringify(prob)}` : '';
       const shapeStr = shaped.notes.length ? ` notes=${shaped.notes.join(',')}` : '';
-      const line = `player=${char.id} step=${step} action=${JSON.stringify(action)} model_ms=${modelRes.ms} tokens=${tokensStr}${costStr} model=${modelRes.model}${probStr}${shapeStr}${parseNote}`;
+      const line = `player=${char.id} step=${step} action=${JSON.stringify(action)} model_ms=${modelRes.ms} tokens=${tokensStr}${costStr} model=${modelRes.model}${probStr}${shapeStr}`;
       plog(line);
       logLine(line);
 
@@ -753,6 +960,8 @@ async function runPlayer(browser, apiKey, char) {
           result.problems.push(note);
           plog(`player=${char.id} step=${step} gave_up_after=3 failed tries`);
           logLine(`player=${char.id} step=${step} gave_up_after=3 failed tries`);
+          live?.pushProblem(char.id, 'gave up after 3 failed tries');
+          result.lastThought = 'gave up after 3 failed tries';
           break;
         }
       }
@@ -762,6 +971,7 @@ async function runPlayer(browser, apiKey, char) {
       if (action.action === 'done') {
         const note = action.note || '';
         result.finalNote = note;
+        result.lastThought = actionSummary(action);
         if (/gave up|give up|giving up|quit|stopped trying/i.test(note)) {
           result.gaveUp = true;
           result.finished = false;
@@ -792,7 +1002,7 @@ async function runPlayer(browser, apiKey, char) {
     }
 
     if (!result.stopReason) {
-      result.stopReason = result.steps >= MAX_STEPS ? `step limit (${MAX_STEPS})` : 'ended';
+      result.stopReason = result.steps >= args.maxSteps ? `step limit (${args.maxSteps})` : 'ended';
     }
   } catch (e) {
     result.errors.push(String(e).slice(0, 300));
@@ -800,6 +1010,12 @@ async function runPlayer(browser, apiKey, char) {
     result.stopReason = 'error: ' + String(e).slice(0, 200);
   } finally {
     result.videoEndAt = Date.now();
+    if (liveTimer) {
+      clearInterval(liveTimer);
+      liveTimer = null;
+    }
+    result.finalScreenshot = lastShotPath ? rel(lastShotPath) : result.lastScreenshot;
+    if (live) live.pushStatus(char.id, result.finished ? 'done' : result.gaveUp ? 'gave up' : 'stopped');
     try {
       if (context) await context.close();
     } catch {
@@ -938,14 +1154,310 @@ function makeClips() {
   }
 }
 
+// ---------- verify problems (fresh checker players) ----------
+
+const VERIFY_SYSTEM_BASE = `You are a fresh verification checker for a web game. Another AI player reported a problem. Your job: follow their steps to try to reproduce it, then decide.
+Rules:
+- Reply with ONLY one JSON object per step, no prose, no markdown: {"action":"click","x":640,"y":576} or {"action":"drag","x1":300,"y1":500,"x2":900,"y2":500,"duration":500} or {"action":"key","key":"ArrowLeft"} or {"action":"wait","ms":800}.
+- When you can decide, add "verdict" to the same JSON object: "confirmed" (you saw the problem happen as described), "not_reproduced" (you followed the steps and the game worked / the problem did not happen), or "tester_error" (the report was the tester's fault, not the game's).
+- Also add "reason" (one short sentence) and "severity": "blocker" (cannot go on) | "major" (most players struggle) | "minor" (small annoyance).
+- The page/canvas is focused for you before step 1.
+- IMPORTANT: an action that changes nothing is not automatically a bug. In a grid or puzzle game, pressing an arrow key when pieces are already against that edge is a normal no-op ("nothing could move"), not "the game did not react". A report that a key did nothing because nothing could move, or because input never reached an unfocused page, is a "tester_error".
+- Only "confirmed" when the game itself ignored a valid input, blocked progress, broke, or was genuinely confusing.
+- Decide as soon as you have enough evidence; do not use more than 15 steps. If you cannot reproduce it after following the steps, answer "not_reproduced".
+Reply with only the JSON object.`;
+
+function buildVerifyPrompt(group) {
+  const steps = (group.steps_to_repeat || []).slice(0, 6).map((s, i) => `${i + 1}. ${s}`);
+  const notes = (group.notes || [])
+    .slice(0, 6)
+    .map((n) => `- ${n.player} step ${n.step}: ${n.what} @ ${n.where}`);
+  return (
+    VERIFY_SYSTEM_BASE +
+    `\n\nReported problem to verify:\nTitle: ${group.title}\nKind: ${group.kind || 'problem'}\nClaimed severity: ${group.severity || 'unknown'}\nWhat they said:\n${notes.join('\n')}\nSteps to repeat:\n${steps.join('\n')}\n\nStart at step 1: look at the screenshot and choose the first action.`
+  );
+}
+
+function checkerUserText(history) {
+  return (
+    (history.length ? `Previous checker actions:\n${history.slice(-5).join('\n')}\n\n` : '') +
+    'What is the next action? Reply with only the JSON object (add verdict/reason/severity once you can decide).'
+  );
+}
+
+function normalizeVerdict(raw) {
+  const v = String(raw || '').toLowerCase().replace(/[\s-]+/g, '_');
+  if (!v) return null;
+  if (/tester/.test(v)) return 'tester_error';
+  if (/not.?repro|no.?repro|unconfirmed|did.?not|cannot.?repro|not.?confirm/.test(v)) return 'not_reproduced';
+  if (/confirm|reproduced|repro/.test(v)) return 'confirmed';
+  return null;
+}
+
+async function verifyOneProblem(browser, apiKey, group, idx) {
+  const checkerId = `checker-${idx + 1}`;
+  const pdir = join(runDir, 'players', checkerId);
+  mkdirSync(pdir, { recursive: true });
+  const videoDir = join(pdir, 'raw-video');
+  mkdirSync(videoDir, { recursive: true });
+  const plog = makePlayerLog(pdir);
+  const browserLogPath = join(pdir, 'browser.log');
+  const blog = (line) => appendFileSync(browserLogPath, line + '\n');
+
+  const phoneIssue = (group.notes || []).length > 0 && group.notes.every((n) => String(n.player).startsWith('phone'));
+  const viewport = phoneIssue ? PHONE_VIEWPORT : DESKTOP_VIEWPORT;
+  const checkerChar = {
+    id: checkerId,
+    label: 'Checker',
+    phone: phoneIssue,
+    keyboardOnly: false,
+    breaker: false,
+    waitMs: 450,
+  };
+
+  const start = Date.now();
+  const deadline = start + VERIFY_TIME_MS;
+  let context = null;
+  let page = null;
+  let cdp = null;
+  let video = null;
+  let liveTimer = null;
+  let lastShotPath = null;
+  let verdict = null;
+  let reason = '';
+  let severity = null;
+  let verdictStep = 0;
+  let verdictAt = 0;
+  let steps = 0;
+  let videoStartAt = Date.now();
+  let videoEndAt = Date.now();
+  let videoPath = null;
+
+  try {
+    context = await browser.newContext({
+      viewport,
+      deviceScaleFactor: 1,
+      hasTouch: !!phoneIssue,
+      isMobile: !!phoneIssue,
+      recordVideo: { dir: videoDir, size: viewport },
+      permissions: [],
+    });
+    page = await context.newPage();
+    video = page.video();
+    page.on('console', (m) => blog(`[console.${m.type()}] ${m.text().slice(0, 400)}`));
+    page.on('pageerror', (e) => blog(`[pageerror] ${String(e).slice(0, 400)}`));
+    if (phoneIssue) cdp = await context.newCDPSession(page);
+    videoStartAt = Date.now();
+    await page.goto(args.url, { waitUntil: 'load', timeout: 45_000 });
+    await page.waitForTimeout(2500);
+    await focusCanvas(page, (info) => plog(`checker=${checkerId} focus=${JSON.stringify(info)}`));
+
+    if (live) {
+      live.pushStatus(checkerId, 'playing');
+      const grab = async () => {
+        if (!page || page.isClosed()) return;
+        try {
+          live.pushFrame(checkerId, await page.screenshot({ type: 'jpeg', quality: 55 }));
+        } catch {
+          // ignore
+        }
+      };
+      grab();
+      liveTimer = setInterval(grab, 500);
+    }
+
+    const system = buildVerifyPrompt(group);
+    const history = [];
+    plog(`checker=${checkerId} group=${idx + 1} title=${JSON.stringify(group.title)} viewport=${viewport.width}x${viewport.height}`);
+
+    for (let step = 1; step <= MAX_VERIFY_STEPS; step++) {
+      if (Date.now() >= deadline) break;
+      const stepAt = Date.now();
+      const shotName = `step-${String(step).padStart(2, '0')}.png`;
+      const shotPath = join(pdir, shotName);
+      const shot = await page.screenshot({ path: shotPath, type: 'png' });
+      lastShotPath = shotPath;
+      const dataUrl = `data:image/png;base64,${shot.toString('base64')}`;
+      steps = step;
+      retryStats.verifyCalls++;
+
+      const out = await callStructured(apiKey, {
+        system,
+        userContent: [
+          { type: 'text', text: checkerUserText(history) },
+          { type: 'image_url', image_url: { url: dataUrl } },
+        ],
+        parse: (parsed) => {
+          if (!parsed || typeof parsed !== 'object') return null;
+          const action = normalizeAction(parsed, viewport, checkerChar);
+          const v = normalizeVerdict(parsed.verdict ?? parsed.result ?? parsed.status);
+          if (!action && !v) return null;
+          const sevRaw = String(parsed.severity || '').toLowerCase();
+          const sev = ['blocker', 'major', 'minor'].includes(sevRaw) ? sevRaw : null;
+          return {
+            action: action || { action: 'wait', ms: 500 },
+            verdict: v,
+            severity: sev,
+            reason: String(parsed.reason || parsed.note || '').slice(0, 300),
+          };
+        },
+        onLog: (msg) => plog(`checker=${checkerId} step=${step} ${msg}`),
+        deadline,
+      });
+
+      if (!out.ok) {
+        const msg = `checker=${checkerId} step=${step} model_failed=${out.parseFailed ? 'parse' : 'network'} fallback=wait`;
+        plog(msg);
+        await sleep(out.parseFailed ? 500 : 1000);
+        continue;
+      }
+      recordCall('verify', checkerId, step, out.res);
+      live?.pushStep(checkerId, step);
+      const value = out.value;
+      if (value.verdict) {
+        verdict = value.verdict;
+        reason = value.reason || '';
+        severity = value.severity;
+        verdictStep = step;
+        verdictAt = stepAt;
+        live?.pushThought(checkerId, `verdict: ${verdict} — ${reason}`);
+        plog(
+          `checker=${checkerId} step=${step} verdict=${verdict} severity=${severity || 'n/a'} reason=${JSON.stringify(reason)}`,
+        );
+        break;
+      }
+      const shaped = shapeAction(checkerChar, value.action, step);
+      const action = shaped.action;
+      live?.pushThought(checkerId, actionSummary(action));
+      history.push(`step ${step}: ${JSON.stringify(action)}`);
+      try {
+        await executeAction(page, action, checkerChar, cdp, step);
+      } catch (e) {
+        plog(`checker=${checkerId} step=${step} action_error=${JSON.stringify(String(e).slice(0, 140))}`);
+      }
+      await page.waitForTimeout(checkerChar.waitMs);
+    }
+  } catch (e) {
+    plog(`checker=${checkerId} error=${JSON.stringify(String(e).slice(0, 200))}`);
+    if (!reason) reason = 'checker error: ' + String(e).slice(0, 140);
+  } finally {
+    videoEndAt = Date.now();
+    if (liveTimer) {
+      clearInterval(liveTimer);
+      liveTimer = null;
+    }
+    if (live) live.pushStatus(checkerId, 'stopped');
+    try {
+      if (context) await context.close();
+    } catch {
+      // ignore
+    }
+    if (video) {
+      try {
+        const p = await video.path();
+        if (p && existsSync(p)) {
+          const dest = join(pdir, 'video.webm');
+          try {
+            renameSync(p, dest);
+          } catch {
+            // keep original
+          }
+          videoPath = existsSync(dest) ? dest : p;
+        }
+      } catch {
+        // no video
+      }
+    }
+    try {
+      if (existsSync(videoDir)) rmSync(videoDir, { recursive: true, force: true });
+    } catch {
+      // ignore
+    }
+  }
+
+  if (!verdict) {
+    verdict = 'not_reproduced';
+    if (!reason) reason = 'checker ended without a verdict (step/time limit)';
+  }
+
+  // Cut the checker's own clip around the step where it decided.
+  let clip = null;
+  if (videoPath && existsSync(videoPath)) {
+    if (!hasFfmpeg) {
+      clip = rel(videoPath);
+    } else {
+      const dur = probeDuration(videoPath);
+      const actualStart = dur ? videoEndAt - dur * 1000 : videoStartAt;
+      const clipDir = join(pdir, 'clips');
+      mkdirSync(clipDir, { recursive: true });
+      const outPath = join(clipDir, `verify-${String(idx + 1).padStart(2, '0')}.mp4`);
+      const at = verdictAt || videoEndAt;
+      const startSec = Math.max(0, (at - actualStart) / 1000 - 3);
+      try {
+        cutClip(videoPath, startSec, 4, outPath);
+        if (existsSync(outPath)) clip = rel(outPath);
+      } catch (e) {
+        errors.push(`${checkerId}: clip failed: ${String(e).slice(0, 140)}`);
+      }
+    }
+  }
+
+  return {
+    verdict,
+    reason,
+    severity,
+    steps,
+    duration_s: Math.round((Date.now() - start) / 1000),
+    checker: checkerId,
+    clip,
+    screenshot: lastShotPath ? rel(lastShotPath) : null,
+  };
+}
+
+async function verifyProblems(browser, apiKey, groups) {
+  const results = new Array(groups.length);
+  if (!groups.length) return results;
+  let next = 0;
+  async function worker() {
+    while (true) {
+      const i = next++;
+      if (i >= groups.length) return;
+      const g = groups[i];
+      try {
+        results[i] = await verifyOneProblem(browser, apiKey, g, i);
+      } catch (e) {
+        results[i] = {
+          verdict: 'not_reproduced',
+          reason: 'checker error: ' + String(e).slice(0, 160),
+          severity: null,
+          steps: 0,
+          duration_s: 0,
+          checker: `checker-${i + 1}`,
+          clip: null,
+          screenshot: null,
+        };
+      }
+      const v = results[i];
+      const line = `verify group=${i + 1} title=${JSON.stringify(g.title)} verdict=${v.verdict} severity=${
+        v.severity || 'n/a'
+      } steps=${v.steps} clip=${v.clip || 'none'} reason=${JSON.stringify(v.reason)}`;
+      logLine(line);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(VERIFY_CONCURRENCY, groups.length) }, () => worker()));
+  return results;
+}
+
 // ---------- join problems (text only) ----------
 
 const JOIN_SYSTEM = `You join playtest problem notes from several AI players of the same web game.
 Notes are JSON objects with id, player, step, kind (stuck|broken|confusing|slow), what, where, actions_before.
 Group notes that describe the SAME problem (same cause, screen or behavior), even when worded differently.
 Reply with ONLY one JSON object, no prose, no markdown:
-{"groups":[{"title":"short problem title","kind":"stuck|broken|confusing|slow","note_ids":["id1","id2"],"steps_to_repeat":["short concrete step to reproduce"]}]}
-Rules: every note id appears in exactly one group. kind is the most common kind in the group. Keep titles short and specific.`;
+{"groups":[{"title":"short problem title","kind":"stuck|broken|confusing|slow","severity":"blocker|major|minor","fix":"one-line fix idea","note_ids":["id1","id2"],"steps_to_repeat":["short concrete step to reproduce"]}]}
+Rules: every note id appears in exactly one group. kind is the most common kind in the group.
+severity: blocker = a player cannot go on, major = most players struggle, minor = small annoyance.
+fix: one short concrete idea to fix it. Keep titles short and specific.`;
 
 async function joinProblems(apiKey) {
   const out = {
@@ -955,9 +1467,16 @@ async function joinProblems(apiKey) {
     players: playerResults.map((p) => ({
       id: p.id,
       character: p.character,
+      viewport: `${p.viewport.width}x${p.viewport.height}`,
       finished: p.finished,
+      gave_up: p.gaveUp,
       steps: p.steps,
       stop_reason: p.stopReason,
+      duration_s: p.durationS,
+      final_screenshot: p.finalScreenshot || p.lastScreenshot || null,
+      last_thought: p.lastThought || '',
+      problems_count: p.problems.length,
+      cost: p.costShown ? p.cost : null,
     })),
     problems: [],
   };
@@ -978,31 +1497,31 @@ async function joinProblems(apiKey) {
 
   let joined = null;
   let joinError = null;
+  retryStats.joinCalls++;
   try {
-    const res = await callModelRetry(
-      apiKey,
-      {
-        system: JOIN_SYSTEM,
-        userContent: [{ type: 'text', text: `Problem notes:\n${JSON.stringify(payloadNotes, null, 1)}` }],
-        maxTokens: MAX_TOKENS,
-      },
-      (e, attempt) => {
-        appendFileSync(
-          joinLogPath,
-          `join_retry attempt=${attempt + 1} error=${JSON.stringify(String(e).slice(0, 200))}\n`,
-        );
-      },
-    );
-    recordCall('join', 'join', 0, res);
-    appendFileSync(
-      joinLogPath,
-      `join model_ms=${res.ms} tokens=${res.promptTokens ?? '?'}in/${res.completionTokens ?? '?'}out/${res.totalTokens ?? '?'}total cost=${
-        res.cost !== null ? res.cost.toFixed(6) : 'n/a'
-      } model=${res.model}\n`,
-    );
-    const parsed = extractJson(res.content);
-    if (parsed && Array.isArray(parsed.groups)) joined = parsed.groups;
-    else joinError = 'join output not valid JSON';
+    const out = await callStructured(apiKey, {
+      system: JOIN_SYSTEM,
+      userContent: [{ type: 'text', text: `Problem notes:\n${JSON.stringify(payloadNotes, null, 1)}` }],
+      parse: (parsed) => (parsed && Array.isArray(parsed.groups) ? parsed.groups : null),
+      onLog: (msg) => appendFileSync(joinLogPath, `join ${msg}\n`),
+    });
+    if (out.ok) {
+      joined = out.value;
+      const res = out.res;
+      recordCall('join', 'join', 0, res);
+      appendFileSync(
+        joinLogPath,
+        `join model_ms=${res.ms} tokens=${res.promptTokens ?? '?'}in/${res.completionTokens ?? '?'}out/${
+          res.totalTokens ?? '?'
+        }total cost=${res.cost !== null ? res.cost.toFixed(6) : 'n/a'} model=${res.model} parse_attempts=${out.parseAttempts}\n`,
+      );
+    } else {
+      joinError = out.parseFailed
+        ? 'join output not valid JSON after 3 attempts'
+        : String(out.error).slice(0, 200);
+      errors.push('join: ' + joinError);
+      appendFileSync(joinLogPath, `join_error=${JSON.stringify(joinError)}\n`);
+    }
   } catch (e) {
     joinError = String(e).slice(0, 200);
     errors.push('join: ' + joinError);
@@ -1015,7 +1534,13 @@ async function joinProblems(apiKey) {
 
   const concreteStep = (n) => {
     const before = n.actions_before.length ? n.actions_before.join(' -> ') : '(first action)';
-    return `${n.player} step ${n.step}: ${before} -> ${n.what} (${n.where})`;
+    const s = `${n.player} step ${n.step}: ${before} -> ${n.what} (${n.where})`;
+    return s.length > 300 ? s.slice(0, 299) + '…' : s;
+  };
+  const normSev = (raw, kind) => {
+    const s = String(raw || '').toLowerCase();
+    if (['blocker', 'major', 'minor'].includes(s)) return s;
+    return kind === 'broken' || kind === 'stuck' ? 'major' : 'minor';
   };
 
   for (const g of joined || []) {
@@ -1040,6 +1565,8 @@ async function joinProblems(apiKey) {
     groups.push({
       title: String(g.title || gnotes[0].what).slice(0, 160),
       kind: kindCounts.get(modelKind) ? modelKind : topKind,
+      severity: normSev(g.severity, kindCounts.get(modelKind) ? modelKind : topKind),
+      fix: String(g.fix || g.fix_idea || '').slice(0, 220),
       players_hit: players.length,
       players,
       steps_to_repeat: steps.slice(0, 12),
@@ -1064,6 +1591,8 @@ async function joinProblems(apiKey) {
     groups.push({
       title: n.what.slice(0, 160),
       kind: n.kind,
+      severity: normSev(null, n.kind),
+      fix: '',
       players_hit: 1,
       players: [n.player],
       steps_to_repeat: [concreteStep(n)],
@@ -1091,9 +1620,44 @@ async function joinProblems(apiKey) {
 
 // ---------- main ----------
 
+function sampleMemory() {
+  try {
+    const out = execFileSync('ps', ['-axo', 'rss=,command='], { encoding: 'utf8', timeout: 5000 });
+    let chromiumKb = 0;
+    for (const line of out.split('\n')) {
+      if (line.includes('.playwright-browsers')) {
+        const kb = parseInt(line.trim().split(/\s+/)[0], 10);
+        if (Number.isFinite(kb)) chromiumKb += kb;
+      }
+    }
+    const nodeMb = Math.round(process.memoryUsage().rss / 1048576);
+    const chromiumMb = Math.round(chromiumKb / 1024);
+    return { nodeMb, chromiumMb, totalMb: nodeMb + chromiumMb };
+  } catch {
+    const nodeMb = Math.round(process.memoryUsage().rss / 1048576);
+    return { nodeMb, chromiumMb: 0, totalMb: nodeMb };
+  }
+}
+
+function retrySummary() {
+  const jsonCalls = retryStats.stepCalls + retryStats.verifyCalls + retryStats.joinCalls;
+  const totalRetries = retryStats.parseRetries + retryStats.networkRetries;
+  const pct = (n) => (jsonCalls ? Math.round((n / jsonCalls) * 1000) / 10 : 0);
+  return {
+    ...retryStats,
+    json_calls: jsonCalls,
+    total_retries: totalRetries,
+    retry_rate_pct: pct(totalRetries),
+    parse_retry_rate_pct: pct(retryStats.parseRetries),
+    network_retry_rate_pct: pct(retryStats.networkRetries),
+  };
+}
+
 let browser = null;
 let exitCode = 0;
 let joinedOutput = null;
+let peakMemMb = 0;
+let memTimer = null;
 
 try {
   const apiKey = readApiKey();
@@ -1102,6 +1666,12 @@ try {
       .map((r) => r.id)
       .join(',')}`,
   );
+
+  if (args.live) {
+    live = await startLiveServer({ url: args.url, roster });
+    logLine(`live=${live.url}`);
+    console.log(`\nLIVE WALL: ${live.url}\n`);
+  }
 
   const launchArgs = [
     '--enable-unsafe-webgpu',
@@ -1114,6 +1684,17 @@ try {
     channel: 'chromium',
     args: launchArgs,
   });
+
+  let memLastLog = 0;
+  memTimer = setInterval(() => {
+    const m = sampleMemory();
+    if (m.totalMb > peakMemMb) peakMemMb = m.totalMb;
+    const now = Date.now();
+    if (now - memLastLog > 15000) {
+      memLastLog = now;
+      logLine(`mem node_mb=${m.nodeMb} chromium_mb=${m.chromiumMb} total_mb=${m.totalMb} peak_mb=${peakMemMb}`);
+    }
+  }, 5000);
 
   const settled = await Promise.allSettled(roster.map((char) => runPlayer(browser, apiKey, char)));
   for (let i = 0; i < settled.length; i++) {
@@ -1148,11 +1729,33 @@ try {
 
   makeClips();
   joinedOutput = await joinProblems(apiKey);
+
+  const problems = joinedOutput?.problems || [];
+  if (problems.length) {
+    logLine(`verify start groups=${problems.length}`);
+    const verifyT0 = Date.now();
+    const verifications = await verifyProblems(browser, apiKey, problems);
+    for (let i = 0; i < problems.length; i++) {
+      const v = verifications[i];
+      problems[i].verification = v;
+      problems[i].confirmed = v.verdict === 'confirmed';
+      if (v.verdict === 'confirmed' && v.severity) problems[i].severity = v.severity;
+    }
+    logLine(
+      `verify done groups=${problems.length} confirmed=${
+        problems.filter((p) => p.confirmed).length
+      } ms=${Date.now() - verifyT0}`,
+    );
+  }
 } catch (e) {
   errors.push(String(e).slice(0, 300));
   exitCode = 1;
   console.error('Swarm error:', String(e).slice(0, 500));
 } finally {
+  if (memTimer) {
+    clearInterval(memTimer);
+    memTimer = null;
+  }
   if (browser) {
     try {
       await browser.close();
@@ -1163,6 +1766,62 @@ try {
 
   const total = totals();
   const durationS = Math.round((Date.now() - startedAt) / 1000);
+  const retry = retrySummary();
+
+  // Final problems.json (after verification), sorted by severity then players hit.
+  let counts = { found: 0, confirmed: 0, not_reproduced: 0, tester_error: 0 };
+  if (joinedOutput) {
+    const problems = joinedOutput.problems || [];
+    counts = {
+      found: problems.length,
+      confirmed: problems.filter((p) => p.verification?.verdict === 'confirmed').length,
+      not_reproduced: problems.filter((p) => p.verification?.verdict === 'not_reproduced').length,
+      tester_error: problems.filter((p) => p.verification?.verdict === 'tester_error').length,
+    };
+    const rank = { blocker: 0, major: 1, minor: 2 };
+    problems.sort(
+      (a, b) =>
+        (rank[a.severity] ?? 1) - (rank[b.severity] ?? 1) ||
+        (b.players_hit || 0) - (a.players_hit || 0) ||
+        String(a.title).localeCompare(String(b.title)),
+    );
+    joinedOutput.counts = counts;
+    joinedOutput.retries = retry;
+    joinedOutput.retries_rate_pct = retry.retry_rate_pct;
+    joinedOutput.duration_s = durationS;
+    joinedOutput.started_at = new Date(startedAt).toISOString();
+    joinedOutput.cost = total.totalCost;
+    joinedOutput.cost_shown = total.costShown;
+    joinedOutput.tokens = total.totalTokens;
+    joinedOutput.call_count = total.callCount;
+    joinedOutput.avg_call_ms = total.avg;
+    joinedOutput.slowest_call = total.slowest;
+    joinedOutput.peak_mem_mb = peakMemMb;
+    writeFileSync(problemsPath, JSON.stringify(joinedOutput, null, 2) + '\n');
+  }
+
+  // Prune raw videos after all clips are cut (keeps _/runs small).
+  try {
+    const playersRoot = join(runDir, 'players');
+    if (existsSync(playersRoot)) {
+      for (const d of readdirSync(playersRoot)) {
+        const v = join(playersRoot, d, 'video.webm');
+        if (existsSync(v)) rmSync(v, { force: true });
+      }
+    }
+  } catch {
+    // ignore prune errors
+  }
+
+  let reportPath = null;
+  if (joinedOutput) {
+    try {
+      reportPath = buildReport(runDir);
+      logLine(`report=${rel(reportPath)}`);
+    } catch (e) {
+      errors.push('report: ' + String(e).slice(0, 200));
+    }
+  }
 
   // result.md
   const md = [];
@@ -1185,6 +1844,14 @@ try {
     }`,
   );
   md.push(`- Average model call: ${total.avg} ms`);
+  md.push(
+    `- Verified: ${counts.found} found, ${counts.confirmed} confirmed, ${counts.not_reproduced} not reproduced, ${counts.tester_error} tester error`,
+  );
+  md.push(
+    `- Retries: ${retry.total_retries}/${retry.json_calls} calls (${retry.retry_rate_pct}%) — parse ${retry.parseRetries} (${retry.parse_retry_rate_pct}%, ${retry.parseFailures} unrecovered), network ${retry.networkRetries} (${retry.network_retry_rate_pct}%, ${retry.networkFailures} unrecovered)`,
+  );
+  md.push(`- Peak memory: ${peakMemMb} MB (node + Chromium)`);
+  md.push(`- Report: ${reportPath ? 'report.html' : 'n/a'}`);
   md.push(`- Errors: ${errors.length ? errors.join(' | ') : 'none'}`);
   md.push('');
   md.push('## Players');
@@ -1242,8 +1909,16 @@ try {
     problems.forEach((g, i) => {
       md.push(`### ${i + 1}. ${g.title}`);
       md.push('');
+      md.push(`- Severity: ${g.severity || 'major'}`);
       md.push(`- Kind: ${g.kind}`);
       md.push(`- Players hit: ${g.players_hit} (${g.players.join(', ')})`);
+      const v = g.verification;
+      md.push(
+        `- Verification: **${v ? v.verdict : 'not verified'}**${
+          v ? ` — ${v.reason} (${v.checker || 'checker'}, ${v.steps} steps${v.clip ? `, clip: ${v.clip}` : ', clip: none'})` : ''
+        }`,
+      );
+      if (g.fix) md.push(`- Fix idea: ${g.fix}`);
       md.push(`- Steps to repeat:`);
       for (const s of g.steps_to_repeat) md.push(`  - ${s}`);
       md.push(`- Clips: ${g.clips.length ? g.clips.join(', ') : 'none'}`);
@@ -1266,7 +1941,9 @@ try {
     }`,
   );
   md.push('');
-  md.push('Files: `players/<id>/log.txt`, `players/<id>/step-*.png`, `players/<id>/clips/*.mp4`, `players/<id>/browser.log`, `problems.json`, `log.txt`.');
+  md.push(
+    'Files: `players/<id>/log.txt`, `players/<id>/step-*.png`, `players/<id>/clips/*.mp4`, `players/<id>/browser.log`, `problems.json`, `report.html`, `log.txt`. Raw videos are pruned after clips are cut.',
+  );
   md.push('');
 
   writeFileSync(resultPath, md.join('\n'));
@@ -1276,10 +1953,19 @@ try {
   console.log(
     `Players: ${playerResults.length} | finished: ${playerResults.filter((p) => p.finished).length} | problems: ${
       joinedOutput?.problems?.length ?? 0
-    } | calls: ${total.callCount} | cost: ${
+    } | confirmed: ${counts.confirmed} | calls: ${total.callCount} | cost: ${
       total.costShown ? '$' + total.totalCost.toFixed(6) : 'n/a'
-    } | slowest: ${total.slowest ? total.slowest.ms + 'ms' : 'n/a'}`,
+    } | slowest: ${total.slowest ? total.slowest.ms + 'ms' : 'n/a'} | retry rate: ${retry.retry_rate_pct}% | peak mem: ${peakMemMb} MB`,
   );
+  if (reportPath) console.log(`Report: ${reportPath}`);
+  if (live) {
+    try {
+      await live.close();
+    } catch {
+      // ignore
+    }
+    live = null;
+  }
 }
 
 process.exit(exitCode);

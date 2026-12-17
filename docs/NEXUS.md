@@ -1,6 +1,6 @@
 # How Fireworks Nexus was used
 
-Everything in this repo — the playtest scripts, the docs, the fixes — was built by **Pi** driven through **Fireworks Nexus** with the model set to **`auto`**. The Pi harness was invoked headlessly with the three task prompts in `_/task-*.md` (reproduced below, word for word, no secrets). All application code is in `play.mjs` (Day 1, one player) and `swarm.mjs` (Day 2, swarm).
+Everything in this repo — the playtest scripts, the docs, the fixes — was built by **Pi** driven through **Fireworks Nexus** with the model set to **`auto`**. The Pi harness was invoked headlessly with the task prompts in `_/task-*.md` (reproduced below, word for word, no secrets). All application code is in `play.mjs` (Day 1, one player), `swarm.mjs` (Day 2–3, swarm + verification), `live.mjs` (Day 3, live wall) and `report.mjs` (Day 3, report page).
 
 ## The harness
 
@@ -11,19 +11,22 @@ pi -p "$(cat _/task-day1.md)"
 # Day 2
 pi -p "$(cat _/task-day2.md)"
 
-# Day 3 (docs)
+# Docs pass
 pi -p "$(cat _/task-docs.md)"
+
+# Day 3 (verification, report, live wall, scale)
+pi -p "$(cat _/task-day3.md)"
 ```
 
-After Day 2, `_/chain.sh` ran the swarm twice more (Topheavy and 2048) and then the docs task, all on 17 Dec 2026.
+After Day 2, `_/chain.sh` ran the swarm twice more (Topheavy and 2048) and then the docs task, all on 17 Dec 2026. Day 3 was run the same way from `_/task-day3.md`.
 
 The playtest scripts themselves also call Fireworks Nexus directly. Every model call goes to the OpenAI-compatible endpoint:
 
 - Base URL: `https://api.fireworks.ai/inference/v1` (override: `FIREWORKS_BASE_URL`)
 - Request model: **`auto`** (override: `FIREWORKS_MODEL`)
-- Endpoint: `POST /chat/completions`, one screenshot (image) + system/user text per step; the join call is text-only
+- Endpoint: `POST /chat/completions`, one screenshot (image) + system/user text per step; the join call is text-only; the Day 3 verification checkers are the same screenshot loop with a verify prompt
 - `max_tokens`: 512 on Day 1 and the first swarm run, raised to **3000** for later runs
-- Timeout: 120 s per call; retries: 3 attempts with 0 / 1.5 / 4 s backoff
+- Timeout: 120 s per call on Days 1–2, **60 s** on Day 3; retries: network errors up to 3 attempts (0 / 1.2 / 3 s backoff); empty or invalid JSON output retried up to 2 times with a short reminder of the JSON format, then treated as a wait (a player is never ended on one bad answer)
 - API key: read at run time from the macOS Keychain in a child process (`security find-generic-password`); never printed, logged, or written to a file, and not in this repo
 
 ## Model ids seen
@@ -31,15 +34,16 @@ The playtest scripts themselves also call Fireworks Nexus directly. Every model 
 | Where | Requested | Returned by the API |
 |---|---|---|
 | Day 1 single-player (`play.mjs`) | `auto` | `deepseek-v4p1-flash-1214-ultrafast` |
-| All 6 swarm runs, step calls and join calls (`swarm.mjs`) | `auto` | `deepseek-v4p1-flash-1214-ultrafast` |
+| All Day 1–2 swarm runs, step calls and join calls (`swarm.mjs`) | `auto` | `deepseek-v4p1-flash-1214-ultrafast` |
+| Day 3 runs: step, join and verification checker calls (`swarm.mjs`) | `auto` | `deepseek-v4p1-flash-1214-ultrafast` |
 
-That is the only model id present in any `_/runs/*/log.txt` or `join.log`: **991 calls** (985 step calls + 6 join calls), all returned `deepseek-v4p1-flash-1214-ultrafast` from Nexus `auto`.
+That is the only model id present in any `_/runs/*/log.txt`, `join.log` or checker log: **1,534 calls** across the documented runs (991 on Day 1–2 + 543 on Day 3), and **1,721 calls** counting the short Day 3 smoke runs too, all returned `deepseek-v4p1-flash-1214-ultrafast` from Nexus `auto`.
 
 ## Cost and tokens per run
 
 Every call logs its own `model_ms`, token counts and the cost reported by the API (`usage.cost`). Totals are summed in each `result.md`.
 
-| Run | Script | Game | Calls (step + join) | Tokens | Cost (API) | Wall clock | Avg call | Slowest call |
+| Run | Script | Game | Calls | Tokens | Cost (API) | Wall clock | Avg call | Slowest call |
 |---|---|---|---|---|---|---|---|---|
 | `2026-12-17_135254` | `play` | Tablecloth table 1 | 4 | 4,602 | $0.002550 | 24 s | 3,120 ms | 3,747 ms |
 | `2026-12-17_140113` | `swarm` | Tablecloth | 149 (148 + 1) | 208,569 | $0.147269 | 168 s | 2,555 ms | 6,146 ms |
@@ -48,9 +52,14 @@ Every call logs its own `model_ms`, token counts and the cost reported by the AP
 | `2026-12-17_141124` | `swarm` | Tablecloth | 179 (178 + 1) | 227,574 | $0.122532 | 278 s | 4,123 ms | 27,620 ms |
 | `2026-12-17_141631` | `swarm` | Topheavy | 191 (190 + 1) | 282,434 | $0.180524 | 287 s | 3,138 ms | 8,512 ms |
 | `2026-12-17_142119` | `swarm` | 2048 | 168 (167 + 1) | 276,545 | $0.208077 | 156 s | 2,082 ms | 7,064 ms |
-| **Total** | | | **991** | **1,393,202** | **$0.890372** | | | |
+| `2026-12-17_144036` | `swarm` | Topheavy, 10 players, `--live` | 232 | 356,627 | $0.204487 | 280 s | 5,413 ms | 17,936 ms |
+| `2026-12-17_144540` | `swarm` | Topheavy, 20 players, `--live` | 95 | 137,629 | $0.069089 | 470 s | 7,701 ms | 15,172 ms |
+| `2026-12-17_145358` | `swarm` | Tablecloth, 10 players, `--live` | 216 | 285,507 | $0.118438 | 459 s | 5,675 ms | 27,661 ms |
+| **Documented total** | | | **1,534** | **2,172,965** | **$1.282386** | | | |
+| Day 3 smoke runs (6 short runs) | `swarm` | Topheavy / Tablecloth, 2–5 players | 187 | 285,803 | $0.120100 | | | |
+| **All runs total** | | | **1,721** | **2,458,768** | **$1.402486** | | | |
 
-A five-player swarm run costs about **$0.10–$0.21** and takes **2.5–4.8 minutes** of wall clock. The join call itself is cheap: 425–4,562 tokens and $0.000250–$0.005060 across the six runs.
+A five-player swarm run costs about **$0.10–$0.21** and takes **2.5–4.8 minutes** of wall clock. A ten-player run costs about **$0.12–$0.20**; the 20-player scale run cost **$0.07** because network retries and the 4-minute limit kept the step count low (95 steps). Verification checkers add about **$0.01–$0.04** per run (19 checker calls in the Tablecloth run). The join call itself is cheap: 425–4,562 tokens and $0.000250–$0.005060 across the six Day 2 runs.
 
 The build sessions themselves (`pi -p ...`) also went through Nexus, but their token usage was not written into the repo; the numbers above cover the playtest scripts' calls only.
 
@@ -65,12 +74,21 @@ Across all 985 step calls in the seven runs:
 | 95th percentile | 5,669 ms |
 | Slowest single call | **27,620 ms** (`first-timer` step 29, run `2026-12-17_141124`) |
 
-Per-run averages above are from `result.md` (they include the join call where present). The scripts run up to `--players` calls in flight at once, so 5 players × 40 steps finishes in 155–287 s rather than the sum of call times. The slow 27.6 s call and the 14 retries in `2026-12-17_141124` pushed that run's average to 4,123 ms; the fastest run (`2026-12-17_142119`, 2048) averaged 2,082 ms.
+Per-run averages above are from `result.md` (they include the join and checker calls where present). The scripts run up to `--players` calls in flight at once, so 5 players × 40 steps finishes in 155–287 s rather than the sum of call times. The slow 27.6 s call and the 14 retries in `2026-12-17_141124` pushed that run's average to 4,123 ms; the fastest run (`2026-12-17_142119`, 2048) averaged 2,082 ms.
+
+Day 3 speed and retries (all logged in `result.md` and `problems.json`):
+
+| Run | Players | Avg call | Slowest call | Retry rate | Parse retries / unrecovered | Network retries / unrecovered | Peak memory |
+|---|---|---|---|---|---|---|---|
+| `2026-12-17_144036` | 10 | 5,413 ms | 17,936 ms | 19.9% (47/236) | 4 / 0 | 43 / 4 | 4,369 MB |
+| `2026-12-17_144540` | 20 | 7,701 ms | 15,172 ms | 49.5% (47/95) | 5 / 0 | 42 / 0 | 5,883 MB |
+| `2026-12-17_145358` | 10 | 5,675 ms | 27,661 ms | 21.3% (49/230) | 1 / 1 | 48 / 13 | 3,743 MB |
 
 Failures handled by the scripts:
 
-- **Unparseable output** (model hit the `max_tokens` cap or returned empty content): 1 on Day 1 (512 cap), 19 in `140113` (512 cap), then 3, 0, 2, 6, 6 after the cap was raised to 3000. Treated as a short wait and the player continues; raw snippet logged.
-- **Transient `fetch failed`**: retried up to 3 times (0 / 1.5 / 4 s). Counts per run: 0, 1, 0, 1, 14 (+2 on join), 6, 12. In `2026-12-17_141631` and `2026-12-17_141124` every retry recovered. In `2026-12-17_142119` a network outage at the end caused 3 players to exhaust all 3 attempts (`first-timer` step 28, `impatient` step 37, `breaker` step 25) and stop with `model error: TypeError: fetch failed`; the other 2 players finished and the join call succeeded.
+- **Unparseable output** (model hit the `max_tokens` cap or returned empty content): 1 on Day 1 (512 cap), 19 in `140113` (512 cap), then 3, 0, 2, 6, 6 after the cap was raised to 3000. From Day 3 the model call is retried up to 2 more times with a short reminder of the JSON format; a step still invalid after 3 tries is logged as `parse_failed_after=3 fallback=wait` and the player continues. Day 3 parse retries: 4, 5 and 1; 1 unrecovered (waited, player continued).
+- **Transient `fetch failed`**: retried up to 3 times (0 / 1.5 / 4 s on Day 2, 0 / 1.2 / 3 s on Day 3). Counts per Day 1–2 run: 0, 1, 0, 1, 14 (+2 on join), 6, 12. In `2026-12-17_141631` and `2026-12-17_141124` every retry recovered. In `2026-12-17_142119` a network outage at the end caused 3 players to exhaust all 3 attempts (`first-timer` step 28, `impatient` step 37, `breaker` step 25) and stop with `model error: TypeError: fetch failed`; the other 2 players finished and the join call succeeded. On Day 3 a step that still fails after all network retries becomes a wait and the player continues; **no player stopped with `model error` in any Day 3 run** (4, 0 and 13 unrecovered network steps waited; players only stopped on time limit, step limit, gave up, done, or — in the 20-player run — 8 `page.screenshot` 30 s timeouts under CPU load).
+- **Tester errors** (Day 3): keyboard-only players now focus/click the canvas once before step 1, and the prompt teaches that an arrow key moving nothing because pieces are at the edge ("nothing could move") is not "the game did not react". Fresh verification checkers re-test every joined problem and mark it `confirmed` / `not_reproduced` / `tester_error`; in the Tablecloth 10-player run both joined problems (6 players hit the loading screen, 2 the "Get ready" overlay) were `not_reproduced` by single fresh checkers, so they did not enter the top 5.
 
 ## Prompts given to Pi
 
@@ -109,7 +127,27 @@ Rules as on day 1: --mute-audio on every browser, close browsers in finally, no 
 7. `pnpm swarm <url> --players N --goal "<text>"`: the goal is an option; without it the default goal is "play this game like a new player and try to reach its first win or level end". Also run it once on https://topheavy.mulualem.com (our own sled game) with the default goal, to prove it works on a second game.
 ```
 
-### Day 3 — `_/task-docs.md`
+### Day 3 — `_/task-day3.md`
+
+```text
+Read HANDOFF.md, README.md, docs/BUILD-LOG.md and the last runs in `_/runs/`. Day 3, budget 90 minutes. Goal: the report is trusted, and the demo has a money shot.
+
+Lessons from day 2 (fix these first):
+- Several players stopped with "model error" (empty or invalid model output). Retry up to 2 times with a short reminder of the JSON format; never end a player on one bad answer; log the retry rate.
+- Some "problems" were our own tester's fault, not the game's: keyboard input that never reached the page (no focus), or a key that moves nothing because the tiles were already at the edge. Before keyboard players act, click or focus the game canvas once. Teach the model the difference between "the game did not react" and "nothing could move".
+
+1. **Verify every joined problem.** A fresh checker player follows its steps to repeat (up to 15 steps) and marks it: confirmed / not reproduced / tester error, with the checker's own clip. Only confirmed problems go into the top 5. Show the counts in the report ("9 found, 4 confirmed").
+2. **Severity:** blocker (cannot go on), major (most players struggle), minor. Sort by severity, then players hit.
+3. **Report page:** `_/runs/<time>/report.html`, one self-contained file (clips as relative paths, works when opened from disk): header with game, players, time, cost; the top 5 confirmed problems as cards (title, severity, players hit, clip in a video tag, steps to repeat, a one-line fix idea); a strip of the player wall; a footer "Played by AI players on Fireworks Nexus Auto (open models)". Clean, dark, readable design. `pnpm report` opens the newest one.
+4. **Live wall:** `pnpm swarm ... --live` starts a local page (localhost only) that shows every player's screen live in a grid (a frame every 0.5 s), with each character's name, its last thought in one line, and a red flash on the tile when it notes a problem. This is the demo money shot: make it look great at 1920x1080.
+5. **Scale:** try 10 players, then 20 (in rounds of 10 if this Mac cannot hold 20). Log memory and time.
+6. Run it on https://topheavy.mulualem.com (our sled game, the main demo game) with 10 players and `--live`. Do not use play2048.co again (it shows ads).
+7. Update docs/BUILD-LOG.md (Day 3 with numbers and one picture), README results table, docs/NEXUS.md, HANDOFF.md. Commit and push.
+
+Rules as before: pnpm, --mute-audio, close all browsers in finally, no sound, the key read only at run time and never printed or written, never commit `_/`. Stop every process you started. End with a 5-line summary.
+```
+
+### Docs pass — `_/task-docs.md`
 
 ```text
 Read HANDOFF.md, README.md and every `_/runs/*/result.md` and `problems.json`. Budget 45 minutes. Goal: a judge who opens the repo understands it in 30 seconds and is impressed in 2 minutes. Judging: originality, ambition, works end to end, use of Fireworks Nexus.

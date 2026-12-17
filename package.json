@@ -4,7 +4,8 @@
   "type": "module",
   "scripts": {
     "play": "node play.mjs",
-    "swarm": "node swarm.mjs"
+    "swarm": "node swarm.mjs",
+    "report": "node report.mjs"
   },
   "dependencies": {
     "playwright": "^1.66.0"
