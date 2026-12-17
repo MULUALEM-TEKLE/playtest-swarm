@@ -151,3 +151,58 @@ The Day 3 smoke runs (not in the table above): 6 short runs at 2–5 players and
 ![Time-machine bench: the buggy 4bfe9a8^ build at 3440x1080 has no Move cue; the fix commit 4bfe9a8 shows it inside the edge; the swarm did not report it](media/bench-movecue.gif)
 
 *`docs/media/bench-movecue.gif` — the bench's clearest real bug: `4bfe9a8^` at 3440×1080 (top) has the Move cue under the screen edge, `4bfe9a8` (bottom) keeps it inside the safe area. The wide player played the buggy build for 344 steps and never raised a note; the bench total was 0 of 5 confirmed.*
+
+---
+
+## Day 5 — 17 Dec 2026, 16:00–17:05 and 22:25–23:05 EAT — general oracles, and the bench finds 1 of 5
+
+**Tried:** the Day 4 bench found 0 of 5 because the players only report when they feel stuck. Day 5 adds six general **oracles** to `swarm.mjs` — none tuned to the five bench bugs, each applies to any web game — and re-runs the bench exactly as on Day 4 (same 5 builds, 10 players, neutral goal, same live control).
+
+**What was added (`swarm.mjs`):**
+
+1. **Expect, then check.** The player writes one short `expect` before every action. From step 2 the model call includes the **previous** screenshot, the **current** screenshot, its previous action and its expectation, and it returns `check`: `met` / `not_met` / `surprise` plus `check_note`. Not met or surprise twice in a row on the same thing becomes an `oracle:expect` note. (Same single call per step, two images instead of one.)
+2. **Dead input probe.** After a click/tap, the target is hit-tested (DOM button/link/pointer/canvas) and a screenshot is taken 1.5 s later. If <0.06% of a 160×100 grid changed (mean diff threshold 24), it notes "input had no effect" with the click point — immediately for DOM controls, or for the canvas only when the model's check was not met/surprise. It also counts per player how often the same control is pressed 2+ times and notes a control that failed on press 1 and worked on press 2 (`oracle:repeat`).
+3. **Double effect probe.** The model can return `double_effect {what, where}` for one input causing two different effects; the prompt says a chain of gameplay results is one effect. `oracle:double`.
+4. **Edge and fit probe.** Once per game, before the players, the page loads at 390×844, 768×1024, 1280×800, 1920×1080, 2560×1080 and 3440×1080. At each shape a DOM scan lists visible text/control elements that are outside the viewport or clipped by an overflow ancestor, and the model is asked whether any on-screen text, cue or button is cut off. Each note carries the shape (`oracle:fit`).
+5. **Same twice probe.** A click on a DOM control whose text matches Retry/Next/Again/Restart/Replay starts a new ride. The first screenshot of the new ride is compared with the most similar screenshot of the first ride (pixel mean diff < 30) and the model judges whether the same game objects look the same, ignoring expected progress. A visible change in how objects look is `oracle:same`.
+6. **Console and errors.** `pageerror`, `console.error`, `requestfailed` and HTTP ≥400 (favicon ignored) are collected per player with the step; each distinct one is `oracle:console`.
+7. **Checker re-runs oracle notes.** `verifyOracleGroup` dispatches per oracle type: replay the recorded actions with their timing (gaps capped/scaled to ≤45 s, 1.3 s final wait) then re-run the pixel diff (dead/repeat), the model before/after judge (expect/double), the two-play replay (same), the DOM scan + model check at the shape (fit), or the console watch (console). Two `tester_error` rules were added after smoke runs: the expect judge can answer `tester_error` when the click missed the control, and a group whose probes are all tester errors is reported as `tester_error`.
+8. **Oracle stats** are written to `result.md` and `problems.json` (`oracle.totals`, per-player, fit probe per shape).
+
+**Smoke runs (1 player each):**
+
+| Run | Build / steps | Calls | Cost | What it proved |
+|---|---|---|---|---|
+| `2026-12-17_160143` | `play-click`, 6 steps | 12 | $0.011776 | fit probe at 6 shapes, expect/check, dead probe: Play is a DOM `span`, click changed 54% of the screen |
+| `2026-12-17_160246` | `move-cue`, 2 steps | 11 | $0.011952 | fit probe: model reported 2 cut-off items at 3440×1080 (scenery, not the cue); checker did not reproduce → not_reproduced |
+| `2026-12-17_160410` | `parcels-skins`, 14 steps | 35 | $0.035257 | same-twice found the plain boxes; checker replay missed the Retry click (timing) → not reproduced |
+| `2026-12-17_160851` | `parcels-skins`, 14 steps | 38 | $0.045481 | with recorded timing gaps: checker confirmed an expect note; same-twice still missed because the snapshot was 150 ms after Retry |
+| `2026-12-17_161150` | `parcels-skins`, 13 steps | 22 | $0.018197 | same-twice + checker replay (1.3 s final wait) **confirmed** the parcel skins bug |
+
+**Bench results (final code, same 5 builds and control as Day 4):**
+
+| Run | Build | Finished | Found / confirmed | Steps | Calls | Cost | Time | What happened |
+|---|---|---|---|---|---|---|---|---|
+| `2026-12-17_162857` | `d5c6dcd^` (`play-click`) | 4/10 | 5 / 0 (4 not reproduced, 1 tester error) | 275 | 355 | $0.352887 | 297 s | 0 dead inputs; 7 controls pressed 2+ times, none failed on press 1; no Play-click miss |
+| `2026-12-17_163356` | `9c56127^` (`parcels-skins`) | 3/10 | 3 / **1** (2 not reproduced) | 275 | 317 | $0.319059 | 446 s | **Same-twice oracle caught the parcel skins on ride 2 (6 players); checker re-ran both plays and confirmed** |
+| `2026-12-17_164124` | `4bfe9a8^` (`move-cue`, 9 + 1 wide) | 3/10 | 3 / 3 | 223 | 250 | $0.255151 | 620 s | 3 confirmed notes (steering weak, drag steering on an OUCH screen, dead click on result screen) — none is the Move cue; fit probe saw 0 cut-off at page load |
+| `2026-12-17_222643` | `0dc824b^` (`fair-brake`) | 4/10 | 3 / 1 (2 not reproduced) | 252 | 299 | $0.307233 | 723 s | 1 confirmed note ("Escape does not pause"), not the brake bug |
+| `2026-12-17_223904` | `9291fee^` (`play-steer`) | 4/10 | 2 / 1 (1 not reproduced) | 199 | 242 | $0.231031 | 497 s | 1 confirmed note ("Escape does not pause"), not the Play-steer bug |
+| `2026-12-17_224731` | control: live game, 10 players `--live` | 2/10 | 4 / 1 (3 not reproduced) | 184 | 214 | $0.197165 | 737 s | 1 false confirmed note on the stacking puzzle ("Fast stacking drags don't pick up parcels"); 3 not reproduced |
+
+**Total: found 1 of 5 real bugs (1 confirmed) — up from 0 of 5 on Day 4.** The five bench runs cost **$1.465361** (1,224 steps, 1,463 calls); the control cost **$0.197165** (184 steps, 214 calls). Full Day 4 vs Day 5 columns, oracle counts and false notes: [BENCH.md](BENCH.md).
+
+**What failed / what we learned:**
+
+- **The same-twice oracle is what worked.** It caught the one real bug because the question is concrete: two screenshots of the same moment, do the same objects look the same, ignoring progress? The first checker replay failed because the physics is time-based; recording the gap between actions and waiting 1.3 s after the last action made the replay reproduce the crash and the Retry screen.
+- **The edge probe loads the page at six shapes but the Move cue is hidden at load.** At 3440×1080 the DOM scan found 0 cut-off elements and the model saw nothing missing; the cue only appears while playing. A fit check during play would be needed to see it.
+- **Expect-check is noisy.** 1,343 expectations were checked across the six runs; most `not_met` notes were physics opinions ("the sled dodges the rock") and the checker rejected them. The 4 confirmations were steering feel, drag steering on a game-over screen, Escape not pausing and the control's stacking drag — not the seeded bugs. Two checker gaps: an expectation on a game-over screen was confirmed instead of `tester_error`, and "Escape does not pause" is confirmed even though the game has no pause feature. Kept visible in the counts.
+- **Dead input works on DOM controls; canvas fallback is noisy.** No DOM control failed on press 1; the one confirmed dead click was on the canvas (an empty area of the result screen), a normal no-op.
+- **The 3440×1080 video encode is slow.** Chromium's Playwright video encoder at 3440×1080 ran for minutes after the players finished; the move-cue run took 620 s and the fair-brake run 723 s, mostly encoding/closing.
+- **Interrupted runs, honestly.** Two bench attempts were aborted while tightening the oracles (`2026-12-17_161413`, `_162621`; no `problems.json`). A completed `play-click` run on earlier code (`2026-12-17_161807`, 16 found / 1 confirmed — a phone tap at y=590 that was below the Retry button, a tester miss) was superseded by `_162857`. The Mac shut down during the verification of fair-brake run `2026-12-17_165147`; the browser closed and all 4 notes were marked `not_reproduced` with "browser has been closed", so fair-brake was re-run as `2026-12-17_222643`. The two localhost servers left by that shutdown (`_serve-6114`, `_serve-6115`) were killed when work resumed.
+- **One browser at a time.** After the restart every run was executed in the foreground, one at a time, and every server and browser was closed before the next one.
+- **Cost of all Day 5 runs** that wrote a `problems.json` (final runs + smokes + superseded + interrupted): 2,460 calls, 5,906,488 tokens, $2.453911. Model ids in Day 5 logs: 2,383 calls returned `deepseek-v4p1-flash-1214-ultrafast`, 7 returned `glm-5p3-flash` (5 in the move-cue run, 2 in the superseded fair-brake run). All runs to date: 6,734 calls, 12,028,092 tokens, $5.703397.
+
+![Day 5 bench: the one real bug found — parcel skins after Retry on the 9c56127^ build (ride 1 top, ride 2 bottom)](media/bench-parcels.png)
+
+*`docs/media/bench-parcels.png` — the checker's re-run of ride 1 (top) and ride 2 (bottom) on `9c56127^`; the same-twice oracle found the plain brown boxes, six players raised the note, and the checker confirmed it.*

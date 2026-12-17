@@ -1,6 +1,6 @@
 # How Fireworks Nexus was used
 
-Everything in this repo — the playtest scripts, the docs, the fixes — was built by **Pi** driven through **Fireworks Nexus** with the model set to **`auto`**. The Pi harness was invoked headlessly with the task prompts in `_/task-*.md` (reproduced below, word for word, no secrets). All application code is in `play.mjs` (Day 1, one player), `swarm.mjs` (Day 2–4, swarm + verification + serialized CDP screenshots + rounds of 10), `live.mjs` (Day 3–4, live wall) and `report.mjs` (Day 3, report page).
+Everything in this repo — the playtest scripts, the docs, the fixes — was built by **Pi** driven through **Fireworks Nexus** with the model set to **`auto`**. The Pi harness was invoked headlessly with the task prompts in `_/task-*.md` (reproduced below, word for word, no secrets). All application code is in `play.mjs` (Day 1, one player), `swarm.mjs` (Day 2–5, swarm + verification + serialized CDP screenshots + rounds of 10 + general oracles and probe re-runs), `live.mjs` (Day 3–4, live wall) and `report.mjs` (Day 3, report page).
 
 ## The harness
 
@@ -19,9 +19,12 @@ pi -p "$(cat _/task-day3.md)"
 
 # Day 4 (time-machine bench, screenshot fix, rounds of 10, --wide)
 pi -p "$(cat _/task-day4.md)"
+
+# Day 5 (general oracles, checker probe re-runs, bench re-run)
+pi -p "$(cat _/task-day5.md)"
 ```
 
-After Day 2, `_/chain.sh` ran the swarm twice more (Topheavy and 2048) and then the docs task, all on 17 Dec 2026. Day 3 was run the same way from `_/task-day3.md`; Day 4 from `_/task-day4.md`.
+After Day 2, `_/chain.sh` ran the swarm twice more (Topheavy and 2048) and then the docs task, all on 17 Dec 2026. Day 3 was run the same way from `_/task-day3.md`; Day 4 from `_/task-day4.md`; Day 5 from `_/task-day5.md` (paused once for a Mac shutdown and resumed with `_/resume.sh`).
 
 The playtest scripts themselves also call Fireworks Nexus directly. Every model call goes to the OpenAI-compatible endpoint:
 
@@ -40,8 +43,9 @@ The playtest scripts themselves also call Fireworks Nexus directly. Every model 
 | All Day 1–2 swarm runs, step calls and join calls (`swarm.mjs`) | `auto` | `deepseek-v4p1-flash-1214-ultrafast` |
 | Day 3 runs: step, join and verification checker calls (`swarm.mjs`) | `auto` | `deepseek-v4p1-flash-1214-ultrafast` |
 | Day 4 bench + control runs (`swarm.mjs`) | `auto` | `deepseek-v4p1-flash-1214-ultrafast` for 2,549 of 2,551 calls; **`glm-5p3-flash` for 2 step calls** (both in control run `2026-12-17_154035`) |
+| Day 5 bench + control runs + oracles (`swarm.mjs`) | `auto` | 2,383 logged step/oracle calls returned `deepseek-v4p1-flash-1214-ultrafast`; **7 returned `glm-5p3-flash`** (5 in `2026-12-17_164124`, 2 in the superseded `2026-12-17_165147`) |
 
-On Days 1–3 that was the only model id present in any `_/runs/*/log.txt`, `join.log` or checker log: **1,534 calls** across the documented runs (991 on Day 1–2 + 543 on Day 3), and **1,721 calls** counting the short Day 3 smoke runs too, all returned `deepseek-v4p1-flash-1214-ultrafast` from Nexus `auto`. On Day 4 Nexus `auto` returned `glm-5p3-flash` for 2 of the 2,551 calls (both step calls in the control run: `keyboard-only` step 6 and `first-timer-2` step 31); every other Day 4 call returned `deepseek-v4p1-flash-1214-ultrafast`. Counting the Day 3 and Day 4 smoke runs too: **4,274 calls**.
+On Days 1–3 that was the only model id present in any `_/runs/*/log.txt`, `join.log` or checker log: **1,534 calls** across the documented runs (991 on Day 1–2 + 543 on Day 3), and **1,721 calls** counting the short Day 3 smoke runs too, all returned `deepseek-v4p1-flash-1214-ultrafast` from Nexus `auto`. On Day 4 Nexus `auto` returned `glm-5p3-flash` for 2 of the 2,551 calls (both step calls in the control run: `keyboard-only` step 6 and `first-timer-2` step 31); every other Day 4 call returned `deepseek-v4p1-flash-1214-ultrafast`. On Day 5, 2,383 logged step/oracle calls returned `deepseek-v4p1-flash-1214-ultrafast` and 7 returned `glm-5p3-flash` (5 step calls in the move-cue run `2026-12-17_164124`, 2 step calls in the superseded fair-brake run `2026-12-17_165147`). Counting the Day 3, Day 4 and Day 5 smoke runs too: **6,734 calls** across all runs that wrote a `result.md`.
 
 ## Cost and tokens per run
 
@@ -66,10 +70,17 @@ Every call logs its own `model_ms`, token counts and the cost reported by the AP
 | `2026-12-17_153046` | `swarm` | Topheavy `9291fee^` bench, 10 players | 200 | 266,512 | $0.125805 | 409 s | 7,093 ms | 18,534 ms |
 | `2026-12-17_154035` | `swarm` | Topheavy control (live), 10 players, `--live` | 357 | 522,608 | $0.265185 | 246 s | 2,841 ms | 6,601 ms |
 | `2026-12-17_154617` | `swarm` | Topheavy control (live), 20 players, `--live`, 2 rounds of 10 | 695 | 1,064,013 | $0.587740 | 605 s | 3,508 ms | 10,173 ms |
-| **Documented total** | | | **4,085** | **5,833,372** | **$3.128271** | | | |
+| `2026-12-17_162857` | `swarm` | Topheavy `d5c6dcd^` bench (Day 5), 10 players | 355 | 847,546 | $0.352887 | 297 s | 2,234 ms | 7,041 ms |
+| `2026-12-17_163356` | `swarm` | Topheavy `9c56127^` bench (Day 5), 10 players | 317 | 769,981 | $0.319059 | 446 s | 3,467 ms | 14,840 ms |
+| `2026-12-17_164124` | `swarm` | Topheavy `4bfe9a8^` bench (Day 5), 9 + 1 wide | 250 | 648,580 | $0.255151 | 620 s | 3,554 ms | 21,857 ms |
+| `2026-12-17_222643` | `swarm` | Topheavy `0dc824b^` bench (Day 5), 10 players | 299 | 723,818 | $0.307233 | 723 s | 2,696 ms | 8,835 ms |
+| `2026-12-17_223904` | `swarm` | Topheavy `9291fee^` bench (Day 5), 10 players | 242 | 551,794 | $0.231031 | 497 s | 5,209 ms | 22,006 ms |
+| `2026-12-17_224731` | `swarm` | Topheavy control (live), 10 players, `--live` (Day 5) | 214 | 499,088 | $0.197165 | 737 s | 4,660 ms | 17,987 ms |
+| **Documented total** | | | **5,762** | **9,874,179** | **$4.790797** | | | |
 | Day 3 smoke runs (6 short runs) | `swarm` | Topheavy / Tablecloth, 2–5 players | 187 | 285,803 | $0.120100 | | | |
 | Day 4 smoke run (1 player, 2 steps) | `swarm` | Topheavy `d5c6dcd^` bench | 2 | 2,429 | $0.001115 | 17 s | 2,346 ms | 3,225 ms |
-| **All runs total** | | | **4,274** | **6,121,604** | **$3.249486** | | | |
+| Day 5 smoke + superseded + interrupted runs (8 runs) | `swarm` | 1-player oracle smokes, superseded `play-click`, interrupted `fair-brake` | 783 | 1,865,681 | $0.791384 | | | |
+| **All runs total** | | | **6,734** | **12,028,092** | **$5.703397** | | | |
 
 A five-player swarm run costs about **$0.10–$0.21** and takes **2.5–4.8 minutes** of wall clock. A ten-player run costs about **$0.12–$0.20**; the 20-player scale run cost **$0.07** because network retries and the 4-minute limit kept the step count low (95 steps). Verification checkers add about **$0.01–$0.04** per run (19 checker calls in the Tablecloth run). The join call itself is cheap: 425–4,562 tokens and $0.000250–$0.005060 across the six Day 2 runs.
 
@@ -102,6 +113,12 @@ Day 3 speed and retries (all logged in `result.md` and `problems.json`):
 | `2026-12-17_153046` (bench `9291fee^`) | 10 | 7,093 ms | 18,534 ms | 13.2% (27/204) | 2 / 1 | 25 / 3 | 3,583 MB |
 | `2026-12-17_154035` (control 10p `--live`) | 10 | 2,841 ms | 6,601 ms | 7.2% (26/360) | 8 / 1 | 18 / 2 | 4,275 MB |
 | `2026-12-17_154617` (control 20p `--live`, 2 rounds of 10) | 20 | 3,508 ms | 10,173 ms | 8.3% (58/700) | 26 / 2 | 32 / 3 | 5,325 MB |
+| `2026-12-17_162857` (Day 5 bench `play-click`) | 10 | 2,234 ms | 7,041 ms | 2.0% (7/355) | 3 / 0 | 4 / 0 | 4,355 MB |
+| `2026-12-17_163356` (Day 5 bench `parcels-skins`) | 10 | 3,467 ms | 14,840 ms | 4.1% (13/317) | 1 / 0 | 12 / 0 | 4,679 MB |
+| `2026-12-17_164124` (Day 5 bench `move-cue`) | 10 | 3,554 ms | 21,857 ms | 6.0% (15/250) | 3 / 0 | 12 / 0 | 3,729 MB |
+| `2026-12-17_222643` (Day 5 bench `fair-brake`) | 10 | 2,696 ms | 8,835 ms | 2.0% (6/299) | 2 / 1 | 4 / 0 | 3,751 MB |
+| `2026-12-17_223904` (Day 5 bench `play-steer`) | 10 | 5,209 ms | 22,006 ms | 0.8% (2/242) | 2 / 0 | 0 / 1 | 4,428 MB |
+| `2026-12-17_224731` (Day 5 control 10p `--live`) | 10 | 4,660 ms | 17,987 ms | 1.8% (4/214) | 4 / 1 | 0 / 2 | 4,188 MB |
 
 Failures handled by the scripts:
 
@@ -208,6 +225,27 @@ Read HANDOFF.md, README.md and every `_/runs/*/result.md` and `problems.json`. B
 3. `docs/NEXUS.md`: how Nexus was used: Pi harness, `auto` model, the prompts given to Pi (copy `_/task-*.md` texts, no secrets), model ids seen, cost per run, speed per step.
 4. Copy only the chosen screenshots into `docs/media/` (small PNG/JPG, under 20 MB total). Never copy a key, a token, the owner's email or anything from `~/.config`.
 Commit and push to origin. End with a 5-line summary.
+```
+
+
+### Day 5 — `_/task-day5.md`
+
+```text
+Read HANDOFF.md, docs/BENCH.md, docs/BUILD-LOG.md. Day 5, budget 120 minutes.
+
+The bench found 0 of 5 real bugs. Why: our players only report when they feel stuck. Real bugs are often subtle: a click that sometimes does nothing, a look that changes after Retry, UI under the screen edge, an input that does two things. A good human tester does more than play: they EXPECT something, and notice when it does not happen. Add general "oracles" (never tuned to the five bench bugs; each must make sense for any web game):
+
+1. **Expect, then check.** Before each action the model writes one short expectation ("the run starts", "the sled turns left", "nothing should move"). After the action it compares the new screenshot with the expectation and the previous screenshot, and marks met / not met / surprise. Not met or surprise twice in a row on the same thing = a note.
+2. **Dead input probe.** After a click or tap on something that looks like a button, if the screen changes less than a small pixel threshold within 1.5 s, note "input had no effect" with the click point. Count per player how often the same control needs 2+ presses.
+3. **Double effect probe.** When one input causes two different effects (a menu click that also moves the game), note it.
+4. **Edge and fit probe.** Once per game, load the page at 6 screen shapes (390x844, 768x1024, 1280x800, 1920x1080, 2560x1080, 3440x1080). At each: list DOM elements with text or buttons that are cut off or outside the viewport, and ask the model if any on-screen text, cue or button is cut off at the edges of the screenshot. Note each with the screen shape.
+5. **Same twice probe.** When a player plays a level a second time (Retry or Next), compare the look of the same moment in ride 1 and ride 2 (screenshot pairs, model judges "same game objects look the same?"). A visible change that is not progress (colours, textures, missing parts) = a note.
+6. **Console and errors.** Collect page errors, console errors and failed requests per player; each distinct one is a note with the step.
+7. Checker: verifies oracle notes too (for probes, re-run the probe).
+8. Re-run the bench exactly as on day 4 (same 5 builds, 10 players, neutral goal, plus the live control). Report honestly in docs/BENCH.md: day 4 vs day 5 columns, found and confirmed per bug, false notes on the control. Do not overfit: no rule that names a bench bug.
+9. Update README (lead with the best honest number), BUILD-LOG (Day 5), NEXUS.md, HANDOFF.md. Commit and push.
+
+Rules as before: pnpm, --mute-audio, close all browsers and servers in finally, no sound, the key only at run time, never printed or written, never commit `_/`, never modify the Top Heavy repo. Stop every process you started. End with a 5-line summary.
 ```
 
 The `_/` directory is gitignored, so these prompts are copied here so the repo carries its own record.

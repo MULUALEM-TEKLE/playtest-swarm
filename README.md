@@ -2,9 +2,13 @@
 
 **Paste a web game link. 20 AI players play it at once and tell you where real players will get stuck.**
 
-![Time-machine bench: 4bfe9a8^ at 3440x1080 has no Move cue (it sat under the screen edge); the fix commit 4bfe9a8 puts it inside the safe area. The swarm did not report it.](docs/media/bench-movecue.gif)
+![Time-machine bench, Day 5: parcel skins after Retry — ride 1 (top, textured parcels) vs ride 2 (bottom, plain brown boxes) on the 9c56127^ build; the same-twice oracle found it and the checker confirmed it](docs/media/bench-parcels.png)
 
-**Time-machine bench (Day 4, honest negative):** we rebuilt our own sled game Top Heavy from just before five bugs we had fixed by hand and let the swarm play each old build. **It found 0 of 5** (0 confirmed; 1 note raised and rejected by the checker as tester error), and the control on the live game found 0. The GIF is the real `4bfe9a8^` bug at 3440×1080 — the Move cue sat under the screen edge — which the wide player played for 344 steps and never reported. Method, per-bug evidence and why: [docs/BENCH.md](docs/BENCH.md).
+**Time-machine bench (Day 5): we rebuilt our own sled game Top Heavy from just before five bugs we had fixed by hand and let the swarm play each old build. It found 1 of 5 real bugs (1 confirmed) — up from 0 of 5 on Day 4.** The one it found is the parcel skins that vanished on the second ride (picture above): a general *same-twice* oracle compared play 1 and play 2, six players noted it, and a fresh checker re-ran both plays and confirmed it. The other four are still missed. On the live control it raised 4 notes and **1 false confirmation** (not one of the five). Day 4 vs Day 5 columns, false notes and why: [docs/BENCH.md](docs/BENCH.md).
+
+![Time-machine bench: 4bfe9a8^ at 3440x1080 has no Move cue (it sat under the screen edge); the fix commit 4bfe9a8 puts it inside the safe area. The swarm still did not report it.](docs/media/bench-movecue.gif)
+
+*Still missed on Day 5:* the Move cue under the screen edge at 3440×1080 (`4bfe9a8^` top, fix `4bfe9a8` bottom). The edge probe loads the page at six shapes, but the cue is hidden until a ride starts, so it saw 0 cut-off elements at page load.
 
 ![Live wall: 20 AI players playing Topheavy at once, each screen live every 0.5 s with its last thought](docs/media/live.png)
 
@@ -40,9 +44,10 @@ flowchart LR
 1. **One Chromium, one context per player.** Desktop players get 1280×800; the phone player gets 390×844 with real touch taps/swipes; `--wide` adds one 3440×1080 player for 32:9 checks. Every context records video. `--live` also grabs a JPEG frame every 0.5 s for the localhost live wall. Screenshots go through one serialized CDP chain per page with a timeout and retry, so a live frame never starves a step screenshot; more than 10 players run as rounds of 10.
 2. **All players run at once.** Each player loops: screenshot → send the image plus its character, style and goal to Nexus `auto` → parse one JSON action → do it. Up to N model calls are in flight. Empty or invalid JSON is retried up to 2 times with a short reminder of the JSON format; a bad answer never ends a player.
 3. **Each step can also flag a problem:** `{"kind":"stuck|broken|confusing|slow","what":"...","where":"..."}`. That step's screenshot is kept and ffmpeg cuts a 4 s clip (3 s before the step) from the player's video. Keyboard players get the game canvas focused/clicked once before step 1, and the prompt teaches the difference between "the game did not react" and "nothing could move".
+3b. **Day 5 — general oracles, for any web game.** Before each action the player writes a short **expectation**; next step it compares the previous and current screenshot and marks met / not met / surprise (twice in a row = a note). A **dead-input probe** screenshots 1.5 s after a click/tap on a control and notes "input had no effect" if almost no pixels changed, and counts controls that need 2+ presses. A **double-effect** flag catches one input causing two different effects. Once per game an **edge/fit probe** loads the page at 390×844, 768×1024, 1280×800, 1920×1080, 2560×1080 and 3440×1080, lists cut-off DOM text/controls and asks the model if anything is clipped. A **same-twice probe** compares the first play and a later play after Retry/Next (do the same game objects look the same?). **Console errors, page errors and failed requests** are collected per player. None of the rules names a specific game or bug.
 4. **Stops** each player at `done`, 40 steps, or 4 minutes. A player that gives up (the `impatient` rule) counts as **not finished**.
 5. **Join step.** A text-only model call gets all problem notes and groups the same problem from different players into `problems.json` (title, kind, severity, players hit, steps to repeat, fix idea, clips, screenshots, notes).
-6. **Verify every joined problem.** A fresh checker player follows the steps to repeat (up to 15 steps, 5 checkers in parallel) and marks it **confirmed / not reproduced / tester error**, with its own clip. Only confirmed problems go into the top 5, sorted by severity (blocker → major → minor) then players hit. The report shows the counts (e.g. "2 found, 0 confirmed").
+6. **Verify every joined problem.** A fresh checker player follows the steps to repeat (up to 15 steps, 5 checkers in parallel) and marks it **confirmed / not reproduced / tester error**, with its own clip. Oracle notes are verified by **re-running the probe** (replay the recorded actions with their timing, re-run the pixel diff, edge scan, console watch or model pair check). Only confirmed problems go into the top 5, sorted by severity (blocker → major → minor) then players hit. The report shows the counts (e.g. "3 found, 1 confirmed").
 7. **Report.** `_/runs/<time>/report.html` is one self-contained file (clips and screenshots as relative paths, works from disk): header with game, players, time, cost and counts; top 5 confirmed problem cards with a video tag, steps to repeat and a one-line fix idea; the verification ledger; the player wall; the footer "Played by AI players on Fireworks Nexus Auto (open models)". `pnpm report` opens the newest one.
 
 ### The characters
@@ -106,21 +111,24 @@ Real numbers from `_/runs/*/result.md` and `problems.json` on 17 Dec 2026. Each 
 
 **Day 3 is the trust story:** 10 players on Topheavy found 0 problems in 236 steps (and 20 players found 0 in 95 steps); 10 players on Tablecloth raised 26 notes that joined into 2 problems, and two fresh checker players reproduced neither (each got its own clip, and the report shows `2 found, 0 confirmed`). The Day 2 runs above predate verification and kept notes that may be tester error — that is exactly what Day 3 fixed.
 
-**Day 4 — time-machine bench:** five old builds of Top Heavy, each the parent of a hand fix, played by 10 players with a neutral goal. **0 of 5 real bugs found, 0 confirmed**; the one note raised was rejected as `tester_error`. The 10-player control on the live game found 0 / 0. See [docs/BENCH.md](docs/BENCH.md).
+**Day 4 — time-machine bench:** five old builds of Top Heavy, each the parent of a hand fix, played by 10 players with a neutral goal. **0 of 5 real bugs found, 0 confirmed**; the one note raised was rejected as `tester_error`. The 10-player control on the live game found 0 / 0.
 
-| Bench run (old Top Heavy build) | Bug that was in this build | Players | Finished | Found / confirmed | Steps | Cost | Time |
-|---|---|---|---|---|---|---|---|
-| `2026-12-17_151138` `d5c6dcd^` | Play click sometimes missed (breathing button) | 10 | 3/10 | 0 / 0 | 335 | $0.220229 | 312 s |
-| `2026-12-17_151652` `9c56127^` | Parcels lose skins after Retry/Next | 10 | 3/10 | 0 / 0 | 291 | $0.185201 | 360 s |
-| `2026-12-17_152254` `4bfe9a8^` | Move cue under the edge at 32:9 (one player at 3440×1080) | 10 | 3/10 | 0 / 0 | 344 | $0.231610 | 234 s |
-| `2026-12-17_152650` `0dc824b^` | Unfair brake tips a tall stack | 10 | 2/10 | 1 / 0 (`tester_error`) | 324 | $0.230115 | 235 s |
-| `2026-12-17_153046` `9291fee^` | Play click also steered the sled | 10 | 3/10 | 0 / 0 | 204 | $0.125805 | 409 s |
-| `2026-12-17_154035` control (live game) | fixed bugs should be gone | 10 | 3/10 | 0 / 0 | 360 | $0.265185 | 246 s |
-| `2026-12-17_154617` control (live game), 20p `--live` | two rounds of 10, no dead tiles | 20 | 3/20 | 0 / 0 | 700 | $0.587740 | 605 s |
+**Day 5 — the same bench with general oracles:** **1 of 5 real bugs found, 1 confirmed** (parcel skins lost on the second ride, caught by the same-twice oracle and confirmed by a checker re-running both plays). The other 4 are still missed; 4 other notes were confirmed on the bench builds (steering feel, drag steering on a game-over screen, a dead click on the result screen, Escape not pausing) and the live control raised 4 notes with **1 false confirmation**. The five runs cost $1.465361 (1,224 steps); the control cost $0.197165. Full per-bug evidence, Day 4 vs Day 5 columns and false notes: [docs/BENCH.md](docs/BENCH.md).
+
+| Bench run (old Top Heavy build) | Bug that was in this build | Players | Finished | Day 4 found / confirmed | Day 5 found / confirmed | Day 5 steps | Day 5 cost | Day 5 time |
+|---|---|---|---|---|---|---|---|---|
+| `d5c6dcd^` (`play-click`) | Play click sometimes missed (breathing button) | 10 | 4/10 | 0 / 0 | 0 / 0 (5 notes, 1 tester error) | 275 | $0.352887 | 297 s |
+| `9c56127^` (`parcels-skins`) | Parcels lose skins after Retry/Next | 10 | 3/10 | 0 / 0 | **1 / 1** (same-twice oracle) | 275 | $0.319059 | 446 s |
+| `4bfe9a8^` (`move-cue`) | Move cue under the edge at 32:9 (one player at 3440×1080) | 10 | 3/10 | 0 / 0 | 0 / 0 (3 other notes confirmed) | 223 | $0.255151 | 620 s |
+| `0dc824b^` (`fair-brake`) | Unfair brake tips a tall stack | 10 | 4/10 | 0 / 0 (1 `tester_error`) | 0 / 0 (1 other note confirmed) | 252 | $0.307233 | 723 s |
+| `9291fee^` (`play-steer`) | Play click also steered the sled | 10 | 4/10 | 0 / 0 | 0 / 0 (1 other note confirmed) | 199 | $0.231031 | 497 s |
+| control (live game, `--live`) | fixed bugs should be gone | 10 | 2/10 | 0 / 0 | 0 / 0 — **4 notes, 1 false confirmed** | 184 | $0.197165 | 737 s |
+
+Day 4's bench runs (`2026-12-17_151138`, `_151652`, `_152254`, `_152650`, `_153046`, control `_154035` and 20-player control `_154617`) are unchanged: 0 of 5 found, 0 confirmed, control 0 / 0; details in [docs/BENCH.md](docs/BENCH.md) and [docs/BUILD-LOG.md](docs/BUILD-LOG.md).
 
 The Day 2 Tablecloth run is still the richest raw run: `keyboard-only` hit 4 blockers (no focus indicator, Enter does nothing on Play or Resume, and Level 1 only accepts a mouse drag), the `phone` player sat on a "Get ready..." banner for 7.5 s, and `first-timer` still reached the Level 3 results screen and answered `done`. On Day 3 the canvas is focused before a keyboard player acts and the prompt separates "the game did not react" from "nothing could move", so the same game stopped raising those keyboard notes.
 
-All documented swarm runs (Day 2 + Day 3 + Day 4):
+All documented swarm runs (Day 2 + Day 3 + Day 4 + Day 5):
 
 | Run | Game | Goal | Finished | Problems | Steps | Cost | Time | Avg / slowest call | Retries |
 |---|---|---|---|---|---|---|---|---|---|
@@ -140,8 +148,14 @@ All documented swarm runs (Day 2 + Day 3 + Day 4):
 | `2026-12-17_153046` | Topheavy `9291fee^` (bench) | default | 3/10 | 0 / 0 | 204 | $0.125805 | 409 s | 7,093 / 18,534 ms | 27 (13.2%) |
 | `2026-12-17_154035` | Topheavy control (live), 10p `--live` | default | 3/10 | 0 / 0 | 360 | $0.265185 | 246 s | 2,841 / 6,601 ms | 26 (7.2%) |
 | `2026-12-17_154617` | Topheavy control (live), 20p `--live`, two rounds of 10 | default | 3/20 | 0 / 0 | 700 | $0.587740 | 605 s | 3,508 / 10,173 ms | 58 (8.3%) |
+| `2026-12-17_162857` | Topheavy `d5c6dcd^` (bench, Day 5) | default | 4/10 | 5 found / 0 confirmed | 275 | $0.352887 | 297 s | 2,234 / 7,041 ms | 7 (2.0%) |
+| `2026-12-17_163356` | Topheavy `9c56127^` (bench, Day 5) | default | 3/10 | 3 found / **1 confirmed** | 275 | $0.319059 | 446 s | 3,467 / 14,840 ms | 13 (4.1%) |
+| `2026-12-17_164124` | Topheavy `4bfe9a8^` (bench, Day 5, 9 + 1 wide) | default | 3/10 | 3 found / 3 confirmed | 223 | $0.255151 | 620 s | 3,554 / 21,857 ms | 15 (6.0%) |
+| `2026-12-17_222643` | Topheavy `0dc824b^` (bench, Day 5) | default | 4/10 | 3 found / 1 confirmed | 252 | $0.307233 | 723 s | 2,696 / 8,835 ms | 6 (2.0%) |
+| `2026-12-17_223904` | Topheavy `9291fee^` (bench, Day 5) | default | 4/10 | 2 found / 1 confirmed | 199 | $0.231031 | 497 s | 5,209 / 22,006 ms | 2 (0.8%) |
+| `2026-12-17_224731` | Topheavy control (live), 10p `--live` (Day 5) | default | 2/10 | 4 found / 1 confirmed (false) | 184 | $0.197165 | 737 s | 4,660 / 17,987 ms | 4 (1.8%) |
 
-Day 3 also had 6 short smoke runs during development (2–5 players, `--max-steps` 2–15; 187 calls, $0.120100) not listed above. Day 4 had one 1-player smoke run (`2026-12-17_151109`, 2 calls, $0.001115) and one control run that failed on a transient DNS lookup (`2026-12-17_153736`, 0 calls, 20 s) before being re-run as `2026-12-17_154035`.
+Day 3 also had 6 short smoke runs during development (2–5 players, `--max-steps` 2–15; 187 calls, $0.120100) not listed above. Day 4 had one 1-player smoke run (`2026-12-17_151109`, 2 calls, $0.001115) and one control run that failed on a transient DNS lookup (`2026-12-17_153736`, 0 calls, 20 s) before being re-run as `2026-12-17_154035`. Day 5 had five 1-player oracle smoke runs (`_160143`, `_160246`, `_160410`, `_160851`, `_161150`; 118 calls, $0.122663), two aborted bench attempts (`_161413`, `_162621`), one superseded play-click run (`_161807`, 16 found / 1 confirmed — a tester miss, 340 calls, $0.336453) and one fair-brake run interrupted by a Mac shutdown during verification (`_165147`, 325 calls, $0.332268, re-run as `_222643`).
 
 Day 1 single player (`pnpm play`): run `2026-12-17_135254`, Tablecloth Table 1 — **won in 4 steps, 24 s, $0.002550** (4,602 tokens), average 3,120 ms, slowest 3,747 ms. See [docs/BUILD-LOG.md](docs/BUILD-LOG.md).
 
@@ -149,7 +163,7 @@ Day 1 single player (`pnpm play`): run `2026-12-17_135254`, Tablecloth Table 1 �
 
 - **Everything here was written by Pi through Fireworks Nexus Auto (open models only).** Pi ran headlessly with the prompts in `_/task-*.md` (Day 1, Day 2, Day 3, Day 4, docs pass; copied word for word into [docs/NEXUS.md](docs/NEXUS.md)); no human-written application code.
 - The playtest scripts call the OpenAI-compatible API at `https://api.fireworks.ai/inference/v1` with **`model: "auto"`**.
-- **Model Nexus picked:** on Days 1–3 every one of the **1,534 calls** in the documented runs returned **`deepseek-v4p1-flash-1214-ultrafast`**. On Day 4, **2,549 of 2,551 calls** returned `deepseek-v4p1-flash-1214-ultrafast` and **2 step calls in the control run returned `glm-5p3-flash`** (both completed normally). Counting all smoke runs too: 4,274 calls.
+- **Model Nexus picked:** on Days 1–3 every one of the **1,534 calls** in the documented runs returned **`deepseek-v4p1-flash-1214-ultrafast`**. On Day 4, **2,549 of 2,551 calls** returned `deepseek-v4p1-flash-1214-ultrafast` and **2 step calls in the control run returned `glm-5p3-flash`** (both completed normally). On Day 5, **2,383 logged step/oracle calls returned `deepseek-v4p1-flash-1214-ultrafast` and 7 returned `glm-5p3-flash`** (5 in the move-cue run, 2 in the superseded fair-brake run; all completed normally). Counting all runs: **6,734 calls**.
 - **Cost and tokens per run** (API-reported `usage.cost`, summed in `result.md`):
 
 | Run | Calls | Tokens | Cost |
@@ -171,13 +185,20 @@ Day 1 single player (`pnpm play`): run `2026-12-17_135254`, Tablecloth Table 1 �
 | `2026-12-17_153046` (bench `9291fee^`) | 200 | 266,512 | $0.125805 |
 | `2026-12-17_154035` (control, 10 players, `--live`) | 357 | 522,608 | $0.265185 |
 | `2026-12-17_154617` (control, 20 players, `--live`, 2 rounds of 10) | 695 | 1,064,013 | $0.587740 |
-| **Documented total** | **4,085** | **5,833,372** | **$3.128271** |
+| `2026-12-17_162857` (Day 5 bench `play-click`) | 355 | 847,546 | $0.352887 |
+| `2026-12-17_163356` (Day 5 bench `parcels-skins`, **1 real bug confirmed**) | 317 | 769,981 | $0.319059 |
+| `2026-12-17_164124` (Day 5 bench `move-cue`, 3440×1080) | 250 | 648,580 | $0.255151 |
+| `2026-12-17_222643` (Day 5 bench `fair-brake`) | 299 | 723,818 | $0.307233 |
+| `2026-12-17_223904` (Day 5 bench `play-steer`) | 242 | 551,794 | $0.231031 |
+| `2026-12-17_224731` (Day 5 control, 10 players, `--live`) | 214 | 499,088 | $0.197165 |
+| **Documented total** | **5,762** | **9,874,179** | **$4.790797** |
 | Day 3 smoke runs (6 short runs) | 187 | 285,803 | $0.120100 |
 | Day 4 smoke run (1 player, 2 steps) | 2 | 2,429 | $0.001115 |
-| **All runs total** | **4,274** | **6,121,604** | **$3.249486** |
+| Day 5 smoke + superseded + interrupted runs (8 runs) | 783 | 1,865,681 | $0.791384 |
+| **All runs total** | **6,734** | **12,028,092** | **$5.703397** |
 
-- **Speed per step:** Day 1–2's 985 step calls averaged 2,873 ms (median 2,438 ms, 95th percentile 5,669 ms, slowest 27,620 ms). Day 3 runs averaged 5,413 ms (10 players), 7,701 ms (20 players) and 5,675 ms (10 players) per call under more network retries; slowest Day 3 call 27,661 ms. Day 4's seven documented runs averaged 1,979–7,093 ms per call; the slowest Day 4 call was 49,279 ms (bench `d5c6dcd^`). Parallel players mean a five-player run finishes in 2.5–4.8 minutes, a ten-player run in about 4–7 minutes, and 20 players as two rounds of 10 in about 10 minutes.
-- **Retries (Day 3–4):** empty/invalid JSON is retried up to 2 times with a short reminder of the JSON format, then treated as a wait; network errors are retried up to 3 times. Retry rates were 19.9%, 49.5% and 21.3% on Day 3 and 2.6%–15.5% across the Day 4 runs (7.2% control 10p, 8.3% control 20p); **no player stopped with `model error`** on Day 3 or 4. Full details, prompts and failure counts: [docs/NEXUS.md](docs/NEXUS.md).
+- **Speed per step:** Day 1–2's 985 step calls averaged 2,873 ms (median 2,438 ms, 95th percentile 5,669 ms, slowest 27,620 ms). Day 3 runs averaged 5,413 ms (10 players), 7,701 ms (20 players) and 5,675 ms (10 players) per call under more network retries; slowest Day 3 call 27,661 ms. Day 4's seven documented runs averaged 1,979–7,093 ms per call; the slowest Day 4 call was 49,279 ms (bench `d5c6dcd^`). Day 5's six documented runs averaged 2,234–5,209 ms per call (two screenshots per step and the oracle probes), slowest 22,006 ms (bench `play-steer`); the Mac's video encoding made the 3440×1080 and post-shutdown runs take longer in wall clock. Parallel players mean a five-player run finishes in 2.5–4.8 minutes, a ten-player run in about 4–7 minutes (Day 5: 5–12 minutes including the six-shape edge probe and oracle verification), and 20 players as two rounds of 10 in about 10 minutes.
+- **Retries (Day 3–5):** empty/invalid JSON is retried up to 2 times with a short reminder of the JSON format, then treated as a wait; network errors are retried up to 3 times. Retry rates were 19.9%, 49.5% and 21.3% on Day 3, 2.6%–15.5% across the Day 4 runs, and 0.8%–6.0% across the Day 5 bench runs (1.8% control); **no player stopped with `model error`** on Day 3–5. Full details, prompts and failure counts: [docs/NEXUS.md](docs/NEXUS.md).
 
 ## AI disclosure and what was built before the event
 
@@ -189,7 +210,7 @@ Day 1 single player (`pnpm play`): run `2026-12-17_135254`, Tablecloth Table 1 �
 ## Limits, honest
 
 - **20 players now run as two rounds of 10** (Day 4). The Day 3 20-player run peaked at 5,883 MB but saturated CPU/GPU: 8 players hit `page.screenshot` 30 s timeouts and stopped at step 1 (`stopped · 1` on the live wall), retry rate reached 49.5%, and the run managed only 95 steps. Cause: the live wall's 0.5 s Playwright screenshot competed with the step screenshot on the same page, and Playwright screenshots wait for fonts. Now every screenshot goes through one serialized CDP chain per page with a timeout and retry (a failed shot skips the step instead of ending the player), and more than 10 players run sequentially in rounds of 10 (waiting tiles show `queued`). The Day 4 20-player live control (`2026-12-17_154617`) ran 605 s, 700 steps, 3/20 finished, 5,325 MB peak, **no screenshot timeouts and no player stopped at step 1** (shortest run 21 steps).
-- **The bench found 0 of 5 real hand-fixed bugs.** Playtest Swarm is good at "I am stuck / this does not respond" and weak at subtle visual or physics bugs: an intermittent hit target, a missing skin on ride 2, a missing cue at 32:9, a brake that tips a stack. Four of the five runs raised no note at all; in one, the players never reached the bug state (nobody pressed Next/Retry), and in another the bug was visibly present on the wide screen but never reported. See [docs/BENCH.md](docs/BENCH.md).
+- **The bench found 1 of 5 real hand-fixed bugs on Day 5 (1 confirmed), up from 0 of 5 on Day 4.** The general oracles added on Day 5 (expect-then-check, dead-input pixel probe, double-effect, six-shape edge/fit probe, same-twice replay comparison, console/error notes) caught the parcel skins that vanish on the second ride. The other four are still missed: an intermittent hit target that did not miss in 10 first clicks, a Move cue clipped only during play (the edge probe loads the page at six shapes, where the cue is hidden), a brake that tips a stack, and a Play click that also steers. The expect oracle is noisy (it fed 10 of 20 joined problems across bench and control), the dead-input probe is only reliable on DOM controls, and the live control raised 4 notes with 1 false confirmation. Day 4 vs Day 5 columns, false notes and per-oracle counts: [docs/BENCH.md](docs/BENCH.md).
 - **The live game changed during Day 4.** The current <https://topheavy.mulualem.com> now includes a stacking puzzle before the ride, so the control run is against today's build, not the exact build the five fixes landed in; the before/after GIF uses the bench's own fix commit `4bfe9a8`.
 - **Verification is one fresh checker per joined problem** (up to 15 steps, 5 in parallel, own clip). It catches false positives and tester error, but it can also miss an intermittent bug that does not repeat on a fresh load. In the Tablecloth 10-player run, 26 notes joined into 2 problems and both were `not_reproduced` by single checkers; the loading-screen slowness was real under 10-player GPU contention but did not happen for a single checker, so it stayed out of the top 5.
 - **Short sessions.** Each player stops at 40 steps or 4 minutes, at 1280×800, 390×844, or 3440×1080 for the optional `--wide` player. Long levels, slow loaders and multi-minute tutorials get cut off.
@@ -207,12 +228,12 @@ Day 1 single player (`pnpm play`): run `2026-12-17_135254`, Tablecloth Table 1 �
 | Path | What it is |
 |---|---|
 | `play.mjs` | Day 1 single-player loop (`pnpm play <url>`) |
-| `swarm.mjs` | Multi-player swarm, live frame push, problem notes, clips, join, verification, report (`pnpm swarm <url>`) |
+| `swarm.mjs` | Multi-player swarm, live frame push, problem notes, clips, join, verification, report, Day 5 oracles and probe re-runs (`pnpm swarm <url>`) |
 | `live.mjs` | Localhost live wall (`--live`): 0.5 s frames, last thought, red problem flash |
 | `report.mjs` | Self-contained `report.html` builder and `pnpm report` opener |
 | `docs/runs/*.md` | Per-game results with 2 screenshots and all joined problems |
-| `docs/BENCH.md` | Day 4 time-machine bench: 5 old Top Heavy builds, the honest 0-of-5 result, control, GIF |
-| `docs/media/` | Chosen screenshots, `live.png`, `live-day4.png`, `report.png`, `wall.png`, `wall.gif`, `bench-movecue.gif` |
+| `docs/BENCH.md` | Day 4–5 time-machine bench: 5 old Top Heavy builds, Day 4 vs Day 5 found/confirmed, false notes on the control, GIF/PNG |
+| `docs/media/` | Chosen screenshots, `live.png`, `live-day4.png`, `report.png`, `wall.png`, `wall.gif`, `bench-movecue.gif`, `bench-parcels.png` |
 | `docs/BUILD-LOG.md` | Dated diary: what we tried, what failed, the outage and retries, numbers |
 | `docs/NEXUS.md` | How Nexus was used: Pi harness, `auto`, prompts, model ids, cost, speed |
 | `_/runs/` | Raw local runs (gitignored): `report.html`, `result.md`, `problems.json`, logs, screenshots, clips |
